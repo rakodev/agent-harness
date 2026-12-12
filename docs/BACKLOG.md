@@ -1,13 +1,13 @@
 # Backlog
 
-The work toward `GOAL.md`, one `###` item each. Priority first (P0 broken or unsafe, P1 the next step toward the goal,
+The work toward `GOAL.md`, one `###` item each. Priority first (P0 broken or unsafe, P1 the next step toward a goal,
 P2 polish), then file order: the top pickable item is the next job. The planner adds items when this runs dry.
 
 Each item is a small, verifiable step: one job's worth. Its `Done when` is the contract the evaluator checks.
 
 ```markdown
 ### P1 - <repo>: <title, imperative>
-- Why: <the problem, or the part of the goal it moves>
+- Why: <the problem, or which goal it moves and how>
 - Done when: <observable outcomes, each one checkable>
 - Verify: <the commands or checks that prove it>
 ```

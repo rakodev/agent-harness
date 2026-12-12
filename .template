@@ -1,0 +1,2 @@
+This checkout is the agent-harness template. `./agent init <folder>` makes a harness from it in <folder>; the
+harness gets every file here but this one, which is how `./agent init` tells the two apart.

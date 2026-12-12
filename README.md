@@ -1,29 +1,33 @@
 # Agent harness
 
-A starting point for a project that an AI agent builds on its own toward a goal you set. It plans, works one
+A starting point for a project that an AI agent builds on its own toward the goals you set. It plans, works one
 item at a time, checks its own work, commits, and pings your phone only when it truly needs you: a credential, a
-decision you reserved, or the goal being met.
+decision you reserved, or the work being done.
 
 ## Start
 
+In this template, run `init` with the folder your project's harness should live in:
+
 ```bash
-./agent new ~/projects/my-app    # copy this template there, answer six short questions, start the loop
+./agent init ~/projects/my-project
 ```
 
-To put the harness around this folder instead, run `./agent init` here. Either way it asks for the goal, how you'll
-know it's done, any repos to work on (git URLs or local paths; none starts a fresh `app/`), whether it may push,
-your [ntfy](https://ntfy.sh) topic, and the commit author. Install the ntfy app and subscribe to the topic it
-prints: that is the whole phone setup. Change any answer later in `GOAL.md`, or by running `./agent init` again
-while the loop is stopped.
+The folder can be new, or one that already holds your project's repos. It asks what to build and how you'll know it
+is done, which repos to work in (folders already there, git URLs, local paths, or a name for a new one), and whether
+it may push. Then it shows how to get its pings on your phone, and starts working.
+
+One harness can pursue several goals, each with its own repos, the way one folder can hold a family of tools.
+Inside the harness, `./agent init` adds a goal or changes whether it may push. `GOAL.md` holds every answer, and you
+can edit it any time.
 
 ## How it runs
 
 ```mermaid
 flowchart TD
-    init["./agent init<br/>goal, repos, autonomy, phone"] --> pick{"An item ready<br/>to work on?"}
-    pick -- no --> plan["Planner: compares GOAL.md with the repos,<br/>writes the next 1-5 items"]
+    init["./agent init<br/>goals, repos, push or not, phone"] --> pick{"An item ready<br/>to work on?"}
+    pick -- no --> plan["Planner: compares each goal<br/>with the repos, writes the next 1-5 items"]
     plan -- planned --> pick
-    plan -- "goal met, check.sh green" --> done(["Phone: goal met, the loop stops"])
+    plan -- "every goal met, check.sh green" --> done(["Phone: all done, the loop stops"])
     plan -- blocked --> ask
     pick -- yes --> work["Worker: one item, fresh session,<br/>never asks, logs its decisions"]
     work -- "needs a secret or<br/>a reserved decision" --> ask(["Phone: exactly what it needs.<br/>That item waits, the rest go on"])
@@ -56,6 +60,7 @@ Every decision it took instead of asking is one line in `docs/DECISIONS.md`, so 
 | | |
 |---|---|
 | `./agent` | Talk to the agent (Claude Code): `/next`, `/go`, `/plan`, `/work`, `/commit` |
+| `./agent init` | Add a goal, or change whether it may push |
 | `./agent work [--once]` | Start the loop (`--once`: one job, in the foreground) |
 | `./agent stop [now]` | Stop after the current job, or at once |
 | `./agent status` | What it is doing, and what waits on you |
@@ -67,7 +72,7 @@ Every decision it took instead of asking is one line in `docs/DECISIONS.md`, so 
 
 | | |
 |---|---|
-| `GOAL.md` | Yours: the goal, done-when, autonomy, model, what to ask first |
+| `GOAL.md` | Yours: the goals with their repos and done-when, autonomy, model, what to ask first |
 | `AGENTS.md` | The rules every agent follows (any tool reads it); `CLAUDE.md` imports it for Claude Code |
 | `docs/` | Backlog, archive, decisions, follow-ups, plans |
 | `check.sh` | The health gate: build, tests, lint. The first job makes it real |

@@ -42,6 +42,7 @@ SECRET_NAME_RE = re.compile(r"KEY|TOKEN|SECRET|PASS|PWD|PRIVATE|CREDENTIAL|AUTH|
 WAITING, ATTEMPT, STOPPED = "- Waiting on the owner", "- Attempt", "- Stopped"
 TRACKERS = ("docs/BACKLOG.md", "docs/ARCHIVE.md", "docs/DECISIONS.md", ".env.example")
 PROTECTED = ("GOAL.md", "harness/")
+HEADING_RE = re.compile(r"^#{1,6}(?:\s|$)")
 STUB_MARK = "HARNESS_CHECK_STUB"
 LIMIT_RE = re.compile(r"(?:reached|hit) your [^\n]{0,40}limit|usage limit|session limit", re.I)
 DROPPED_RE = re.compile(
@@ -116,17 +117,31 @@ def config(root: Path) -> dict:
     return conf
 
 
-def has_done_when(root: Path) -> bool:
-    """True when GOAL.md's `## Done when` section holds at least one real criterion."""
-    goal = root / "GOAL.md"
-    lines = goal.read_text().splitlines() if goal.exists() else []
-    inside = False
+def goals(root: Path) -> list[list]:
+    """GOAL.md's goals as [title, has a real criterion under its `Done when:`]; placeholders (`<...>`) left out."""
+    path = root / "GOAL.md"
+    lines = path.read_text().splitlines() if path.exists() else []
+    found, current, criteria = [], None, False
     for line, outside in zip(lines, outside_fences(lines)):
-        if outside and line.startswith("## "):
-            inside = line.strip() == "## Done when"
-        elif inside and outside and line.strip().startswith("- ") and not line.strip().startswith("- <"):
-            return True
-    return False
+        text = line.strip()
+        if not outside:
+            continue
+        if HEADING_RE.match(line):  # any heading ends a goal, so a later section's bullets never count
+            title = line.removeprefix("## Goal:").strip() if line.startswith("## Goal:") else ""
+            current, criteria = ([title, False] if title and not title.startswith("<") else None), False
+            if current:
+                found.append(current)
+        elif current and text.lower() == "done when:":
+            criteria = True
+        elif current and criteria and text.startswith("- ") and not text.startswith("- <"):
+            current[1] = True
+    return found
+
+
+def has_done_when(root: Path) -> bool:
+    """True when GOAL.md has a goal, and every goal has at least one real criterion."""
+    found = goals(root)
+    return bool(found) and all(criteria for _, criteria in found)
 
 
 def read_env(root: Path) -> dict:
@@ -541,6 +556,8 @@ def preflight(p: Paths, args) -> str:
         return f"cannot run `{args.claude}` ({e})"
     if '"loggedIn": true' not in r.stdout:
         return "the agent is not logged in: run ./agent once and log in"
+    if not goals(p.root):
+        return "GOAL.md has no goal yet: run ./agent init"
     return ""
 
 
@@ -950,8 +967,8 @@ def plan(p: Paths, args, conf: dict) -> tuple[str, str]:
             raise Halt(f"the planner changed files outside docs/ and AGENTS.md: {', '.join(outside)}")
         check_job(p, before, changed, [summary] + list(result.get("decisions", [])))
         log_decisions(p, result.get("decisions", []), "planning")
-        subject = {"planned": "Plan the next steps", "goal_met": "Record that the goal is met",
-                   "blocked": "Record what blocks the goal"}[result["status"]]
+        subject = {"planned": "Plan the next steps", "goal_met": "Record that every goal is met",
+                   "blocked": "Record what blocks the work"}[result["status"]]
         landed = commit_all(p, conf, changed, {}, f"{subject}\n\n{one_line(result.get('summary', ''))}".strip())
         if landed and conf["autonomy"] == "push":
             publish(p, [line.split()[0] for line in landed])
@@ -1054,14 +1071,15 @@ def run_loop(p: Paths, args, once: bool = False) -> int:
                         publish(p, behind)
                         behind = unpushed(p.root)
                     if passed and has_done_when(p.root) and not behind:
-                        why = f"the goal is met: {note}"
+                        why = f"every goal is met: {note}"
                     elif not passed:
-                        why = f"the planner says the goal is met, but check.sh does not pass. Planner: {note}"
+                        why = f"the planner says every goal is met, but check.sh does not pass. Planner: {note}"
                     elif behind:
-                        why = f"the goal is met, but {', '.join(behind)} could not be pushed. Planner: {note}"
+                        why = f"every goal is met, but {', '.join(behind)} could not be pushed. Planner: {note}"
                     else:
-                        why = ("the planner says the goal is met by its own criteria (docs/DECISIONS.md): put the "
-                               f"ones you accept in GOAL.md's Done when, then ./agent work to confirm. Planner: {note}")
+                        why = ("the planner says every goal is met, partly by its own criteria (docs/DECISIONS.md): "
+                               "add the ones you accept under each goal's Done when in GOAL.md, then ./agent work to "
+                               f"confirm. Planner: {note}")
                     break
                 save_state(p, planned_key=plan_key(p))  # replan only when the goal, backlog or secrets change
                 if status_ == "blocked" and note != told:

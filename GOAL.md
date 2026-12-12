@@ -9,15 +9,21 @@ commit_name:             # empty: git's own identity
 commit_email:
 ---
 
-# Goal
+# Goals
 
-<What should exist when the agent is done, and for whom. Run `./agent init` to fill this in.>
+One `## Goal:` section per goal, the most important first: what should exist and for whom, the repos it lives in,
+and how you will know it is done. `./agent init` adds one; you can also write or change them here. The loop stops
+when every goal is done.
 
-## Done when
+## Goal: <What should exist when the agent is done, and for whom. Run `./agent init` to fill this in.>
 
-- <Observable outcomes, each one checkable. Leave this out and the planner proposes its own.>
+Repos: <the folders it lives in>
 
-## Always ask me first
+Done when:
+
+- <Observable outcomes, each one checkable. Leave them out and the planner proposes its own.>
+
+# Always ask me first
 
 The agent pings your phone and waits on these, and decides everything else on its own (logged in
 `docs/DECISIONS.md`). Delete a line to hand that decision over; add a line to take one back.
@@ -29,6 +35,6 @@ The agent pings your phone and waits on these, and decides everything else on it
 - Speaking for me: messages to real people, public posts, legal terms.
 - Changing this file.
 
-## Constraints and preferences
+# Constraints and preferences
 
 - <Stack, style, things to avoid. The agent chooses the rest and logs each choice.>

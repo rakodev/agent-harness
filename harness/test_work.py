@@ -56,15 +56,17 @@ commit_name: Test
 commit_email: test@example.com
 ---
 
-# Goal
+# Goals
 
-Make the app say hello.
+## Goal: Make the app say hello
 
-## Done when
+Repos: `app/`
+
+Done when:
 
 - app/hello.txt says hello.
 
-## Always ask me first
+# Always ask me first
 
 - Spending money.
 """
@@ -342,7 +344,7 @@ class Harness(unittest.TestCase):
                            planner("goal_met", summary="hello.txt says hello.")])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual([c["role"] for c in self.calls()], ["plan", "worker", "evaluate", "plan"])
-        self.assertIn("high\tloop finished, the goal is met", self.pushes())
+        self.assertIn("high\tloop finished, every goal is met", self.pushes())
         self.assertEqual(self.log(".")[:2], ["work: app: say hello", "Plan the next steps"])
 
     def test_goal_met_needs_done_when_criteria(self):
@@ -352,7 +354,39 @@ class Harness(unittest.TestCase):
         git(self.root, *IDENT, "commit", "-qam", "no criteria")
         r = self.run_work([planner("goal_met")])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("high\tloop finished, the planner says the goal is met by its own criteria", self.pushes())
+        self.assertIn("high\tloop finished, the planner says every goal is met, partly by its own criteria", self.pushes())
+
+    def test_every_goal_needs_its_own_criteria(self):
+        goal = self.root / "GOAL.md"
+        text = goal.read_text().replace("# Always ask me first", "## Goal: A second goal\n\nDone when:\n\n"
+                                        "```\n- a fenced example\n```\n\n# Always ask me first")
+        goal.write_text(text)  # the asks' bullets right after it must not count as its criteria
+        sys.path.insert(0, str(HARNESS))
+        import work
+        self.assertEqual(work.goals(self.root), [["Make the app say hello", True], ["A second goal", False]])
+        self.assertFalse(work.has_done_when(self.root))
+        goal.write_text(text.replace("```\n- a fenced example\n```", "- it exists"))
+        self.assertTrue(work.has_done_when(self.root))
+
+    def test_a_goal_is_added_after_fenced_headings(self):
+        sys.path.insert(0, str(HARNESS))
+        import init
+        import work
+        goal = self.root / "GOAL.md"
+        text = goal.read_text().replace("Done when:\n", "```bash\n# run it\n```\n\nDone when:\n")
+        goal.write_text(init.add_goal(text, init.goal_block("Second", "it works", ["app"])))
+        self.assertEqual(work.goals(self.root), [["Make the app say hello", True], ["Second", True]])
+        self.assertIn("```bash\n# run it\n```\n", goal.read_text())
+        self.assertIn("- it works\n\n# Always ask me first", goal.read_text())
+
+    def test_no_goal_no_loop(self):
+        goal = self.root / "GOAL.md"
+        goal.write_text(goal.read_text().replace("## Goal: Make the app say hello", "## Goal: <placeholder>"))
+        git(self.root, *IDENT, "commit", "-qam", "no goal")
+        r = self.run_work([])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("GOAL.md has no goal yet", r.stdout)
+        self.assertEqual(self.calls(), [])
 
     def test_the_planner_may_only_edit_docs(self):
         (self.root / "docs/BACKLOG.md").write_text("# Backlog\n")
@@ -436,7 +470,7 @@ class Harness(unittest.TestCase):
     def test_a_fresh_project_plans_without_halting(self):
         dest = self.tmp / "fresh"
         env = dict(os.environ, HARNESS_NOTIFY_FILE=str(self.tmp / "pushes.txt"))
-        r = subprocess.run([sys.executable, str(INIT), "--new", str(dest), "--yes", "--goal", "Ship it.",
+        r = subprocess.run([sys.executable, str(INIT), str(dest), "--yes", "--goal", "Ship it.",
                             "--repos", "", "--topic", "t", "--identity", "Test <test@example.com>"],
                            capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -445,21 +479,28 @@ class Harness(unittest.TestCase):
         r = self.run_work([{"edits": {"AGENTS.md": agents}, **planner("blocked", summary="Needs a key.")}], "--once")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("halted", self.pushes())
-        self.assertEqual(git(dest, "log", "-1", "--format=%s").strip(), "Record what blocks the goal")
+        self.assertEqual(git(dest, "log", "-1", "--format=%s").strip(), "Record what blocks the work")
 
+
+    def init(self, *args, cwd=None):
+        env = dict(os.environ, HARNESS_NOTIFY_FILE=str(self.tmp / "pushes.txt"))
+        return subprocess.run([sys.executable, *map(str, args), "--identity", "Test <test@example.com>"],
+                              capture_output=True, text=True, env=env, cwd=cwd)
 
     def test_new_project_from_the_template(self):
         dest = self.tmp / "fresh"
-        env = dict(os.environ, HARNESS_NOTIFY_FILE=str(self.tmp / "pushes.txt"))
-        r = subprocess.run([sys.executable, str(INIT), "--new", str(dest), "--yes", "--goal", str(dest),
-                            "--done", "it runs; it has tests", "--repos", "", "--topic", "my-topic",
-                            "--identity", "Test <test@example.com>"], capture_output=True, text=True, env=env)
+        r = self.init(INIT, dest, "--yes", "--goal", str(dest), "--done", "it runs; it has tests", "--repos", "",
+                      "--topic", "my-topic")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((dest / ".template").exists())
         goal = (dest / "GOAL.md").read_text()
-        self.assertIn(f"# Goal\n\n{dest}\n", goal)  # an answer equal to the folder name survives the hand-off
+        self.assertIn(f"# Goals\n\nOne ", goal)
+        # an answer equal to the folder name survives the hand-off; the placeholder goal is gone
+        self.assertIn(f"## Goal: {dest}\n\nRepos: `app/`\n\nDone when:\n\n- it runs\n- it has tests\n\n"
+                      "# Always ask me first", goal)
+        self.assertNotIn("## Goal: <", goal)
         (dest / "GOAL.md").write_text(goal.replace(str(dest), "Ship a todo app."))
         git(dest, "commit", "-qam", "Name the goal")
-        self.assertIn("- it runs\n- it has tests", goal)
         self.assertIn("\ncommit_name: Test        # empty: git's own identity\ncommit_email: test@example.com\n", goal)
         self.assertIn("\nautonomy: local          # local:", goal)
         self.assertIn("NTFY_TOPIC=my-topic", (dest / ".env").read_text())
@@ -471,17 +512,56 @@ class Harness(unittest.TestCase):
         self.assertIn("is set up", self.pushes())
         self.assertEqual(git(dest, "log", "--format=%s").splitlines()[-1], "Start fresh from the agent harness template")
         self.assertFalse(git(dest, "status", "--porcelain"))  # the loop starts from a clean harness
+
+        # a re-run adds a second goal and keeps the first; a local repo without a remote is never pushed to
         lib = self.tmp / "My Lib"
         init_repo(lib, {"lib.txt": "lib\n"})
-        r = subprocess.run([sys.executable, str(dest / "harness/init.py"), "--yes", "--repos",
-                            f"{self.root / 'app'} '{lib}'"], capture_output=True, text=True, env=env)
+        r = self.init(dest / "harness/init.py", "--yes", "--goal", "Ship a library.", "--repos",
+                      f"{self.root / 'app'} '{lib}' new-site")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("Ship a todo app.", (dest / "GOAL.md").read_text())  # a re-run keeps the answers
+        goal = (dest / "GOAL.md").read_text()
+        self.assertIn("## Goal: Ship a todo app.\n", goal)
+        self.assertIn("## Goal: Ship a library.\n\nRepos: `My Lib/`, `new-site/`\n\nDone when:\n\n- <", goal)
+        self.assertLess(goal.index("Ship a todo app."), goal.index("Ship a library."), goal.index("# Always ask"))
+        self.assertIn("app/ here already holds something else", r.stdout)  # another repo named app is refused
         self.assertTrue((dest / "My Lib" / "lib.txt").exists())
+        self.assertEqual(git(dest / "My Lib", "remote").split(), ["local"])
+        self.assertEqual(git(dest / "new-site", "log", "--format=%s").strip(), "Start new-site")
         self.assertIn(f"| `My Lib/` | {lib.resolve()} | to be described |", (dest / "AGENTS.md").read_text())
-        self.assertEqual(git(dest, "log", "-1", "--format=%s").strip(), "Update the goal and repos")
+        self.assertEqual(git(dest, "log", "-1", "--format=%s").strip(), "Update the goals and repos")
         self.assertFalse(git(dest, "status", "--porcelain"))
-        self.assertIn("kept app/", r.stdout)
+        shutil.rmtree(dest / "My Lib")  # restored on a new machine: still never pushed to the original
+        r = subprocess.run([sys.executable, str(dest / "harness/init.py"), "--clone"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(git(dest / "My Lib", "remote").split(), ["local"])
+        r = self.init(dest / "harness/init.py", self.tmp / "other", "--yes")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is a harness, not the template", r.stdout + r.stderr)
+
+    def test_a_folder_that_holds_repos_becomes_a_harness(self):
+        dest = self.tmp / "existing"
+        init_repo(dest / "site", {"index.html": "hi\n"})
+        (dest / "notes.txt").write_text("mine\n")
+        r = self.init(INIT, dest, "--yes", "--goal", "Launch the site.")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Repos: `site/`", (dest / "GOAL.md").read_text())
+        self.assertEqual((dest / "notes.txt").read_text(), "mine\n")
+        self.assertFalse((dest / "app").exists())
+
+    def test_init_refuses_a_repo_or_a_folder_with_clashing_files(self):
+        repo = self.tmp / "solo"
+        init_repo(repo, {"README.md": "solo\n"})
+        r = self.init(INIT, repo, "--yes", "--goal", "X.")
+        self.assertIn("is a git repo", r.stdout + r.stderr)
+        busy = self.tmp / "busy"
+        busy.mkdir()
+        (busy / "README.md").write_text("theirs\n")
+        os.symlink(self.tmp, busy / "harness")
+        r = self.init(INIT, busy, "--yes", "--goal", "X.")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("already has README.md, harness", r.stdout + r.stderr)
+        self.assertEqual(sorted(x.name for x in busy.iterdir()), ["README.md", "harness"])
+        self.assertEqual(sorted(x.name for x in repo.iterdir()), [".git", "README.md"])
 
 
 if __name__ == "__main__":

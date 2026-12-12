@@ -23,7 +23,7 @@ it, following `GOAL.md` and `AGENTS.md`. Where these rules differ from AGENTS.md
    a few minutes at most); if there is truly nothing to check yet, make it say why and exit 0.
 5. **Git is read-only for you.** Never commit, stash, reset, checkout, restore, rebase, merge, tag or push, in any
    repo, in any form. The loop commits your work after its checks and halts if any HEAD moved. `git init` for a new
-   repo the goal needs is fine: add it to the repo table in `AGENTS.md`.
+   repo a goal needs is fine: add it to the repo table in `AGENTS.md`.
 6. **Report every file you created, changed or deleted** in `files`, as `{"repo": "<top-level folder, or . for the
    harness>", "path": "<path inside that repo>"}`, from your own edits, not from `git status`: only the files you
    list are committed, one entry per file (a folder does not count). Delete scratch files; keep build output out

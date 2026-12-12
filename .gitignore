@@ -2,6 +2,7 @@
 # git repo in a top-level folder, so it stays out of this one without being listed.
 /*
 !/.gitignore
+!/.template
 !/README.md
 !/AGENTS.md
 !/CLAUDE.md

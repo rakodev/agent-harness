@@ -1,13 +1,13 @@
 # AGENTS.md
 
-This folder is an agent harness. You work toward the goal in `GOAL.md` on your own; the owner steps in only for
+This folder is an agent harness. You work toward the goals in `GOAL.md` on your own; the owner steps in only for
 what GOAL.md reserves. Read `GOAL.md` first: it is the owner's, and where anything here disagrees, it wins.
 
 ## Map
 
 | Path | What it holds |
 |---|---|
-| `GOAL.md` | The goal, when it is done, how far you may go alone, what to ask first. The owner's: never edit it |
+| `GOAL.md` | The goals (most important first, each with its repos and Done when), how far you may go alone, what to ask first. The owner's: never edit it |
 | `docs/BACKLOG.md` | The work: P0 to P2 items with Why, Done when and Verify. Its format is at its top |
 | `docs/ARCHIVE.md`, `git log` | What is already done |
 | `docs/DECISIONS.md` | Every choice you made instead of asking, one dated line each |
@@ -20,7 +20,7 @@ what GOAL.md reserves. Read `GOAL.md` first: it is the owner's, and where anythi
 ## Repos
 
 Each is its own git repo in a top-level folder, ignored by this harness repo, so run git inside it
-(`git -C <folder> status`). A repo the goal needs is created with `git init <folder>` and added here.
+(`git -C <folder> status`). A repo a goal needs is created with `git init <folder>` and added here.
 
 | Folder | Remote | What it is |
 |---|---|---|
