@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "summary", "question", "decisions"],
+  "properties": {
+    "status": {"type": "string", "enum": ["planned", "goal_met", "blocked"]},
+    "summary": {"type": "string"},
+    "question": {"type": "string"},
+    "decisions": {"type": "array", "items": {"type": "string"}}
+  }
+}

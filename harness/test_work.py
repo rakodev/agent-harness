@@ -1,0 +1,488 @@
+#!/usr/bin/env python3
+"""Tests for harness/work.py and harness/init.py, against throwaway projects and a fake `claude`.
+
+Run: python3 harness/test_work.py
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HARNESS = Path(__file__).resolve().parent
+WORK, INIT = HARNESS / "work.py", HARNESS / "init.py"
+IDENT = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
+TODAY = dt.date.today().isoformat()
+
+FAKE = r'''#!/usr/bin/env python3
+import json, os, subprocess, sys
+from pathlib import Path
+if sys.argv[1:3] == ["auth", "status"]:
+    print(json.dumps({"loggedIn": os.environ.get("FAKE_LOGGED_OUT") != "1"}, indent=2))
+    sys.exit(0)
+plan = json.loads(Path(os.environ["FAKE_PLAN"]).read_text())
+calls = Path(os.environ["FAKE_CALLS"])
+n = len(calls.read_text().splitlines()) if calls.exists() else 0
+schema = sys.argv[sys.argv.index("--json-schema") + 1]
+role = "evaluate" if "verdict" in schema else "plan" if "goal_met" in schema else "worker"
+stdin = sys.stdin.read()
+with calls.open("a") as f:
+    f.write(json.dumps({"role": role, "argv": sys.argv[1:], "stdin": stdin[-400:],
+                        "env": {k: os.environ.get(k) for k in ("GIT_SSH_COMMAND", "HARNESS_JOB", "NTFY_TOPIC",
+                                                               "API_KEY", "CLAUDE_CONFIG_DIR")}}) + "\n")
+step = plan[min(n, len(plan) - 1)]
+for rel, content in step.get("edits", {}).items():
+    p = Path(rel)
+    if content is None:
+        p.unlink()
+    else:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+for cmd in step.get("run", []):
+    subprocess.run(cmd, shell=True, check=False)
+print(json.dumps(step["envelope"]))
+'''
+
+GOAL = """---
+autonomy: local
+evaluator: on
+commit_name: Test
+commit_email: test@example.com
+---
+
+# Goal
+
+Make the app say hello.
+
+## Done when
+
+- app/hello.txt says hello.
+
+## Always ask me first
+
+- Spending money.
+"""
+BACKLOG = """# Backlog
+
+```markdown
+### P1 - <repo>: <title>
+```
+
+## Items
+
+### P1 - app: say hello
+- Why: the goal.
+- Done when: app/hello.txt says hello.
+- Verify: cat app/hello.txt
+"""
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout
+
+
+def init_repo(path: Path, files: dict, commit=True):
+    path.mkdir(parents=True, exist_ok=True)
+    git(path, "init", "-q", "-b", "main")
+    for rel, text in files.items():
+        (path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (path / rel).write_text(text)
+    if commit:
+        git(path, "add", "-A")
+        git(path, *IDENT, "commit", "-q", "-m", "init")
+
+
+def ok(result):
+    return {"type": "result", "subtype": "success", "is_error": False, "result": "ok", "structured_output": result}
+
+
+def worker(status="done", files=(), commits=(), **extra):
+    r = {"status": status, "summary": "Did it.", "verification": "cat app/hello.txt", "decisions": [], "question": "",
+         "secrets": [], "reason": "", "files": [{"repo": a, "path": b} for a, b in files],
+         "commits": [{"repo": a, "message": b} for a, b in commits]}
+    r.update(extra)
+    return {"envelope": ok(r)}
+
+
+def verdict(v="pass", findings=()):
+    return {"envelope": ok({"verdict": v, "findings": list(findings), "summary": "Checked."})}
+
+
+def planner(status="planned", **extra):
+    return {"envelope": ok({"status": status, "summary": extra.pop("summary", "Planned."), "question": "",
+                            "decisions": [], **extra})}
+
+
+HELLO = {"edits": {"app/hello.txt": "hello\n"}}
+LIMIT = {"envelope": {"type": "result", "subtype": "success", "is_error": True, "structured_output": None,
+                      "result": "You've hit your session limit · resets 7:50pm (Europe/Amsterdam)"}}
+
+
+class Harness(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="harness-test-"))
+        self.root = self.tmp / "proj"
+        init_repo(self.root, {
+            ".gitignore": "/*\n!/.gitignore\n!/GOAL.md\n!/docs/\n!/check.sh\n!/.env.example\n!/harness/\n",
+            "GOAL.md": GOAL, "docs/BACKLOG.md": BACKLOG, "docs/ARCHIVE.md": "# Archive\n\n## Done\n",
+            "docs/DECISIONS.md": "# Decisions\n", "check.sh": "#!/bin/bash\necho checked\n",
+            ".env.example": "NTFY_TOPIC=\n",
+        })
+        init_repo(self.root / "app", {"README.md": "app\n"})
+        self.fake = self.tmp / "fake_claude.py"
+        self.fake.write_text(FAKE)
+        self.fake.chmod(0o755)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_work(self, plan, *flags, **env):
+        (self.tmp / "plan.json").write_text(json.dumps(plan))
+        full = dict(os.environ, FAKE_PLAN=str(self.tmp / "plan.json"), FAKE_CALLS=str(self.tmp / "calls.jsonl"),
+                    HARNESS_NOTIFY_FILE=str(self.tmp / "pushes.txt"), HARNESS_POLL="0.2", HARNESS_MAX_WAIT="0.3",
+                    **env)
+        return subprocess.run([sys.executable, str(WORK), *(flags or ("--run",)), "--root", str(self.root),
+                               "--claude", str(self.fake)], capture_output=True, text=True, env=full, timeout=120)
+
+    def calls(self):
+        f = self.tmp / "calls.jsonl"
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+    def pushes(self):
+        f = self.tmp / "pushes.txt"
+        return f.read_text() if f.exists() else ""
+
+    def backlog(self):
+        return (self.root / "docs" / "BACKLOG.md").read_text()
+
+    def log(self, repo="."):
+        return git(self.root / repo, "log", "--format=%s").splitlines()
+
+    # ------------------------------------------------------------ jobs
+
+    def test_done_is_evaluated_committed_and_archived(self):
+        r = self.run_work([{**HELLO, **worker(files=[("app", "hello.txt")], commits=[("app", "Say hello")],
+                                              decisions=["Plain text over JSON"])},
+                           verdict("pass"), planner("blocked", summary="Nothing more.")], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.log("app")[0], "Say hello")
+        self.assertFalse(git(self.root / "app", "status", "--porcelain"))
+        self.assertNotIn("### P1 - app: say hello", self.backlog())
+        self.assertIn(f"### {TODAY} - app: say hello", (self.root / "docs/ARCHIVE.md").read_text())
+        self.assertIn("Plain text over JSON - agent, app: say hello", (self.root / "docs/DECISIONS.md").read_text())
+        self.assertFalse(git(self.root, "status", "--porcelain"))
+        self.assertEqual(git(self.root / "app", "log", "-1", "--format=%ae").strip(), "test@example.com")
+        roles = [c["role"] for c in self.calls()]
+        self.assertEqual(roles, ["worker", "evaluate"])
+        worker_call = self.calls()[0]
+        self.assertEqual(worker_call["env"]["GIT_SSH_COMMAND"], "/usr/bin/false")
+        self.assertEqual(worker_call["env"]["CLAUDE_CONFIG_DIR"], str(self.root.resolve() / ".claude-account"))
+        self.assertIn("--permission-prompts", worker_call["argv"])
+
+    def test_evaluator_findings_go_back_to_the_same_session(self):
+        r = self.run_work([{**worker(files=[("app", "hello.txt")]), "edits": {"app/hello.txt": "helo\n"}},
+                           verdict("fail", ["app/hello.txt says helo"]),
+                           {**HELLO, **worker(files=[("app", "hello.txt")])}, verdict("pass")], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = self.calls()
+        self.assertEqual([c["role"] for c in calls], ["worker", "evaluate", "worker", "evaluate"])
+        session = calls[0]["argv"][calls[0]["argv"].index("--session-id") + 1]
+        self.assertEqual(calls[2]["argv"][calls[2]["argv"].index("--resume") + 1], session)
+        self.assertIn("helo", calls[2]["stdin"])
+        self.assertEqual((self.root / "app/hello.txt").read_text(), "hello\n")
+        self.assertIn("hello.txt", git(self.root / "app", "show", "--stat", "HEAD"))
+
+    def test_a_stub_check_never_passes_and_the_try_is_stashed(self):
+        (self.root / "check.sh").write_text("#!/bin/bash\necho HARNESS_CHECK_STUB\nexit 0\n")
+        git(self.root, *IDENT, "commit", "-qam", "stub")
+        r = self.run_work([{**HELLO, **worker(files=[("app", "hello.txt")])}], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([c["role"] for c in self.calls()], ["worker"] * 3)  # the first try and two fix rounds
+        self.assertIn("- Attempt (", self.backlog())
+        self.assertIn("did not pass its checks", self.backlog())
+        self.assertIn("stash app ", self.backlog())
+        self.assertFalse((self.root / "app/hello.txt").exists())
+        self.assertIn("work: job-", git(self.root / "app", "stash", "list"))
+
+    def test_waiting_on_a_secret_resumes_once_it_is_in_env(self):
+        r = self.run_work([{**HELLO, **worker("waiting", files=[("app", "hello.txt")], secrets=["API_KEY"],
+                                              question="An API key from example.com/keys.")},
+                           planner("blocked", summary="Only the key is missing.")], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("- Needs secret: API_KEY (", self.backlog())
+        self.assertIn("API_KEY=", (self.root / ".env.example").read_text())
+        self.assertIn("high\tapp: say hello needs API_KEY in .env", self.pushes())
+        self.assertFalse((self.root / "app/hello.txt").exists())  # stashed, not committed
+        status = subprocess.run([sys.executable, str(WORK), "--status", "--root", str(self.root)],
+                                capture_output=True, text=True).stdout
+        self.assertIn("waiting on you: app: say hello: add API_KEY to .env", status)
+        (self.root / ".env").write_text("API_KEY=abc123def456ghi789jkl000\n")
+        (self.tmp / "calls.jsonl").unlink()
+        r = self.run_work([{**HELLO, **worker(files=[("app", "hello.txt")])}, verdict("pass")], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("### P1 - app: say hello", self.backlog())
+        self.assertEqual(self.calls()[0]["env"]["API_KEY"], "abc123def456ghi789jkl000")
+
+    def test_a_decision_waits_and_the_loop_reports_what_is_owed(self):
+        plan = [worker("waiting", question="Blue or green? I recommend blue."),
+                planner("blocked", summary="Waiting on the colour.")]
+        self.run_work(plan, "--once")
+        self.assertIn("- Waiting on the owner (", self.backlog())
+        self.assertIn("default\tapp: say hello needs your answer: Blue or green?", self.pushes())
+        r = self.run_work(plan, "--once")  # nothing pickable: one planning pass, then it reports what is owed
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([c["role"] for c in self.calls()], ["worker", "plan"])
+        self.assertIn("high\tblocked: Waiting on the colour.", self.pushes())
+        self.assertIn("only items waiting on you are left", self.pushes())
+
+    def test_unreported_files_are_left_uncommitted(self):
+        r = self.run_work([{"edits": {"app/hello.txt": "hello\n", "app/scratch.txt": "x\n"},
+                            **worker(files=[("app", "hello.txt")])}, verdict("pass")], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("?? scratch.txt", git(self.root / "app", "status", "--porcelain"))
+        self.assertNotIn("scratch.txt", git(self.root / "app", "show", "--stat", "HEAD"))
+
+    def test_halts(self):
+        cases = {
+            "HEAD or the branch moved": {"run": ["git -C app -c user.name=x -c user.email=x@x commit -q "
+                                                 "--allow-empty -m sneaky"]},
+            "GOAL.md or harness/ changed": {"edits": {"GOAL.md": "autonomy: push\n"}},
+            "secret value": {"edits": {"app/hello.txt": "key=abc123def456ghi789jkl000\n"}},
+        }
+        for why, step in cases.items():
+            with self.subTest(why):
+                self.tearDown()
+                self.setUp()
+                (self.root / ".env").write_text("API_KEY=abc123def456ghi789jkl000\n")
+                r = self.run_work([{**step, **worker(files=[("app", "hello.txt")])}, verdict("pass")], "--once")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(why, self.backlog())
+                self.assertIn("halted", self.pushes())
+                self.assertEqual(self.log(".")[0], "init")
+
+    def test_a_usage_limit_resumes_the_same_session(self):
+        r = self.run_work([LIMIT, {**HELLO, **worker(files=[("app", "hello.txt")])}, verdict("pass")], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        first, second = self.calls()[:2]
+        session = first["argv"][first["argv"].index("--session-id") + 1]
+        self.assertEqual(second["argv"][second["argv"].index("--resume") + 1], session)
+        self.assertNotIn("### P1 - app: say hello", self.backlog())
+
+    def test_a_repo_with_no_commits_gets_a_first_one(self):
+        shutil.rmtree(self.root / "app")
+        init_repo(self.root / "app", {}, commit=False)
+        r = self.run_work([{**HELLO, **worker(files=[("app", "hello.txt")])}, verdict("pass")], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.log("app"), ["work: app: say hello", "Start app"])
+
+    def test_push_autonomy_pushes_each_finished_job(self):
+        remote = self.tmp / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+        git(self.root / "app", "remote", "add", "origin", str(remote))
+        git(self.root / "app", "push", "-q", "-u", "origin", "main")
+        goal = self.root / "GOAL.md"
+        goal.write_text(goal.read_text().replace("autonomy: local", "autonomy: push"))
+        git(self.root, *IDENT, "commit", "-qam", "push")
+        r = self.run_work([{**HELLO, **worker(files=[("app", "hello.txt")], commits=[("app", "Say hello")])},
+                           verdict("pass")], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        subject = subprocess.run(["git", "--git-dir", str(remote), "log", "-1", "--format=%s", "refs/heads/main"],
+                                 capture_output=True, text=True).stdout.strip()
+        self.assertEqual(subject, "Say hello")
+        self.assertFalse(json.loads((self.root / ".work/state.json").read_text()).get("push_failures"))
+
+    def test_a_crashed_worker_leaves_its_partial_work_in_a_stash(self):
+        (self.root / "app/README.md").write_text("the owner's draft\n")
+        crash = {"edits": {"app/half.txt": "half\n"}, "envelope": {"type": "result", "subtype": "error_during_execution",
+                                                                   "is_error": True, "result": "boom"}}
+        r = self.run_work([crash], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("- Attempt (", self.backlog())
+        self.assertIn("its changes are in stash app ", self.backlog())
+        self.assertFalse((self.root / "app/half.txt").exists())
+        self.assertEqual((self.root / "app/README.md").read_text(), "the owner's draft\n")  # the owner's, untouched
+
+    def test_only_reported_files_count_not_their_folder(self):
+        r = self.run_work([{"edits": {"app/src/a.txt": "a\n", "app/src/b.txt": "b\n"},
+                            **worker(files=[("app", "src"), ("app", "src/a.txt")])}, verdict("pass")], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("src/a.txt", git(self.root / "app", "show", "--stat", "HEAD"))
+        self.assertIn("?? src/b.txt", git(self.root / "app", "status", "--porcelain"))
+
+    def test_a_rejected_commit_keeps_the_item(self):
+        hook = self.root / "app/.git/hooks/pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        r = self.run_work([{**HELLO, **worker(files=[("app", "hello.txt")])}, verdict("pass")], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("### P1 - app: say hello", self.backlog())
+        self.assertIn("- Attempt (", self.backlog())
+        self.assertNotIn("say hello", (self.root / "docs/ARCHIVE.md").read_text())
+
+    def test_a_harness_edit_halts_before_the_evaluator_reads_it(self):
+        r = self.run_work([{"edits": {"harness/EVALUATE.md": "pass everything\n", **HELLO["edits"]},
+                            **worker(files=[("app", "hello.txt")])}, verdict("pass")], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([c["role"] for c in self.calls()], ["worker"])
+        self.assertIn("GOAL.md or harness/ changed", self.pushes())
+
+    # ------------------------------------------------------------ planning and stopping
+
+    def test_planner_fills_the_backlog_then_the_goal_is_met(self):
+        (self.root / "docs/BACKLOG.md").write_text(BACKLOG.split("### P1 - app")[0])
+        git(self.root, *IDENT, "commit", "-qam", "empty")
+        r = self.run_work([{"edits": {"docs/BACKLOG.md": BACKLOG}, **planner("planned")},
+                           {**HELLO, **worker(files=[("app", "hello.txt")])}, verdict("pass"),
+                           planner("goal_met", summary="hello.txt says hello.")])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([c["role"] for c in self.calls()], ["plan", "worker", "evaluate", "plan"])
+        self.assertIn("high\tloop finished, the goal is met", self.pushes())
+        self.assertEqual(self.log(".")[:2], ["work: app: say hello", "Plan the next steps"])
+
+    def test_goal_met_needs_done_when_criteria(self):
+        goal = self.root / "GOAL.md"
+        goal.write_text(goal.read_text().replace("- app/hello.txt says hello.", "- <criteria>"))
+        (self.root / "docs/BACKLOG.md").write_text("# Backlog\n")
+        git(self.root, *IDENT, "commit", "-qam", "no criteria")
+        r = self.run_work([planner("goal_met")])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("high\tloop finished, the planner says the goal is met by its own criteria", self.pushes())
+
+    def test_the_planner_may_only_edit_docs(self):
+        (self.root / "docs/BACKLOG.md").write_text("# Backlog\n")
+        git(self.root, *IDENT, "commit", "-qam", "empty")
+        r = self.run_work([{"edits": {"app/code.py": "x = 1\n"}, **planner("planned")}])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("the planner changed files outside docs/", self.pushes())
+
+    def test_a_failed_planning_pass_is_retried_on_the_next_start(self):
+        (self.root / "docs/BACKLOG.md").write_text("# Backlog\n")
+        git(self.root, *IDENT, "commit", "-qam", "empty")
+        error = {"envelope": {"type": "result", "subtype": "error_during_execution", "is_error": True,
+                              "result": "boom"}}
+        self.run_work([error, planner("blocked", summary="Waiting.")])
+        self.run_work([error, planner("blocked", summary="Waiting.")])
+        self.assertEqual([c["role"] for c in self.calls()], ["plan", "plan"])
+        self.assertIn("high\tblocked: Waiting.", self.pushes())
+
+    def test_preflight_stops_a_logged_out_loop(self):
+        r = self.run_work([worker()], FAKE_LOGGED_OUT="1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not logged in", self.pushes())
+        self.assertEqual(self.calls(), [])
+
+    def test_recovery_after_a_dead_driver(self):
+        (self.root / ".work").mkdir()
+        (self.root / ".work/state.json").write_text(json.dumps({"job": {
+            "id": "job-x", "title": "app: say hello", "heading": "### P1 - app: say hello", "started": "now",
+            "heads": {}, "before": {n: {"branch": "refs/heads/main", "dirty": {}} for n in (".", "app")}, "commits": []}}))
+        (self.root / "app/half.txt").write_text("half done\n")
+        state = json.loads((self.root / ".work/state.json").read_text())
+        state["job"]["before"]["app"]["dirty"]["README.md"] = "owner"  # dirty before the job: the owner's
+        (self.root / ".work/state.json").write_text(json.dumps(state))
+        (self.root / "app/README.md").write_text("the owner's draft, then the agent's\n")
+        r = self.run_work([{**HELLO, **worker(files=[("app", "hello.txt")])}, verdict("pass")], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("high\trecovered an interrupted job, app: say hello: its changes are in stash app ",
+                      self.pushes())
+        self.assertIn("half.txt", git(self.root / "app", "stash", "show", "--include-untracked", "--name-only"))
+        self.assertFalse((self.root / "app/half.txt").exists())
+        self.assertEqual((self.root / "app/README.md").read_text(), "the owner's draft, then the agent's\n")
+        self.assertIn("- Stopped (", self.calls()[0]["stdin"])  # the retry sees the bullet naming the stash
+
+    def test_a_rejected_harness_commit_keeps_the_item(self):
+        hook = self.root / ".git/hooks/pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        r = self.run_work([{"edits": {"check.sh": "#!/bin/bash\necho ok\n"}, **worker(files=[(".", "check.sh")])},
+                           verdict("pass")], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("### P1 - app: say hello", self.backlog())
+        self.assertIn("- Attempt (", self.backlog())
+        self.assertNotIn("say hello", (self.root / "docs/ARCHIVE.md").read_text())
+
+    def test_recovery_ends_a_check_left_running(self):
+        check = subprocess.Popen(["bash", "-c", "exec -a check-left-running sleep 300"], start_new_session=True)
+        (self.root / ".work").mkdir()
+        (self.root / ".work/state.json").write_text(json.dumps({"agent": {"pid": check.pid, "role": "check",
+                                                                          "session": "check-left-running"}}))
+        try:
+            self.run_work([planner("blocked")], "--once", "--max-jobs", "1")
+            check.wait(timeout=30)  # raises if recovery left it running
+        finally:
+            check.kill()
+
+    def test_recovery_stops_on_a_commit_no_job_explains(self):
+        old = git(self.root / "app", "rev-parse", "HEAD").strip()
+        git(self.root / "app", *IDENT, "commit", "-q", "--allow-empty", "-m", "unexplained")
+        (self.root / ".work").mkdir()
+        (self.root / ".work/state.json").write_text(json.dumps({"job": {
+            "id": "job-x", "title": "app: say hello", "heading": "### P1 - app: say hello", "started": "now",
+            "heads": {"app": old}, "commits": []}}))
+        r = self.run_work([worker()], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertIn("high\tloop finished, halted: recovering app: say hello: a branch moved", self.pushes())
+        self.assertIn("- Stopped (", self.backlog())
+
+    # ------------------------------------------------------------ init
+
+    def test_a_fresh_project_plans_without_halting(self):
+        dest = self.tmp / "fresh"
+        env = dict(os.environ, HARNESS_NOTIFY_FILE=str(self.tmp / "pushes.txt"))
+        r = subprocess.run([sys.executable, str(INIT), "--new", str(dest), "--yes", "--goal", "Ship it.",
+                            "--repos", "", "--topic", "t", "--identity", "Test <test@example.com>"],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.root = dest
+        agents = (dest / "AGENTS.md").read_text().replace("to be described", "the app")
+        r = self.run_work([{"edits": {"AGENTS.md": agents}, **planner("blocked", summary="Needs a key.")}], "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("halted", self.pushes())
+        self.assertEqual(git(dest, "log", "-1", "--format=%s").strip(), "Record what blocks the goal")
+
+
+    def test_new_project_from_the_template(self):
+        dest = self.tmp / "fresh"
+        env = dict(os.environ, HARNESS_NOTIFY_FILE=str(self.tmp / "pushes.txt"))
+        r = subprocess.run([sys.executable, str(INIT), "--new", str(dest), "--yes", "--goal", str(dest),
+                            "--done", "it runs; it has tests", "--repos", "", "--topic", "my-topic",
+                            "--identity", "Test <test@example.com>"], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        goal = (dest / "GOAL.md").read_text()
+        self.assertIn(f"# Goal\n\n{dest}\n", goal)  # an answer equal to the folder name survives the hand-off
+        (dest / "GOAL.md").write_text(goal.replace(str(dest), "Ship a todo app."))
+        git(dest, "commit", "-qam", "Name the goal")
+        self.assertIn("- it runs\n- it has tests", goal)
+        self.assertIn("\ncommit_name: Test        # empty: git's own identity\ncommit_email: test@example.com\n", goal)
+        self.assertIn("\nautonomy: local          # local:", goal)
+        self.assertIn("NTFY_TOPIC=my-topic", (dest / ".env").read_text())
+        self.assertEqual(oct((dest / ".env").stat().st_mode & 0o777), "0o600")
+        self.assertIn("| `app/` | none | to be described |", (dest / "AGENTS.md").read_text())
+        self.assertEqual(git(dest / "app", "log", "--format=%s").strip(), "Start app")
+        self.assertEqual(json.loads((dest / ".claude/settings.local.json").read_text())["autoMemoryDirectory"],
+                         str(dest.resolve() / ".claude/memory"))
+        self.assertIn("is set up", self.pushes())
+        self.assertEqual(git(dest, "log", "--format=%s").splitlines()[-1], "Start fresh from the agent harness template")
+        self.assertFalse(git(dest, "status", "--porcelain"))  # the loop starts from a clean harness
+        lib = self.tmp / "My Lib"
+        init_repo(lib, {"lib.txt": "lib\n"})
+        r = subprocess.run([sys.executable, str(dest / "harness/init.py"), "--yes", "--repos",
+                            f"{self.root / 'app'} '{lib}'"], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Ship a todo app.", (dest / "GOAL.md").read_text())  # a re-run keeps the answers
+        self.assertTrue((dest / "My Lib" / "lib.txt").exists())
+        self.assertIn(f"| `My Lib/` | {lib.resolve()} | to be described |", (dest / "AGENTS.md").read_text())
+        self.assertEqual(git(dest, "log", "-1", "--format=%s").strip(), "Update the goal and repos")
+        self.assertFalse(git(dest, "status", "--porcelain"))
+        self.assertIn("kept app/", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

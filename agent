@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# The harness's one entry point.
+#
+# Usage: ./agent [claude options]   talk to the agent: Claude Code with this folder's own login and memory
+#        ./agent init               set the goal, repos, autonomy and phone pings (re-run to change them)
+#        ./agent new <dir>          start a new project from this template in <dir>
+#        ./agent work [--once]      start the unattended loop in the background (--once: one job, here)
+#        ./agent stop [now]         stop the loop after the current job, or now
+#        ./agent status             what the loop is doing, and what waits on you
+#        ./agent ping [message]     send a push to your phone
+#        ./agent clone              clone the repos listed in AGENTS.md that are missing here
+#        ./agent budget             check the instruction files against their word budgets
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+PY="${PYTHON:-python3}"
+
+case "${1:-}" in
+  init) shift; exec "$PY" harness/init.py "$@" ;;
+  new) shift; exec "$PY" harness/init.py --new "$@" ;;
+  clone) exec "$PY" harness/init.py --clone ;;
+  work)
+    shift
+    if [ "${1:-}" = "--once" ]; then shift; exec "$PY" harness/work.py --once "$@"; fi
+    exec "$PY" harness/work.py --start "$@" ;;
+  stop) if [ "${2:-}" = "now" ]; then exec "$PY" harness/work.py --stop --now; fi
+    exec "$PY" harness/work.py --stop ;;
+  status) exec "$PY" harness/work.py --status ;;
+  ping) shift; exec "$PY" harness/notify.py "${*:-Test push from $(basename "$ROOT"): pings reach you.}" ;;
+  budget) exec "$PY" harness/context-budget.py ;;
+  help | -h | --help) sed -n '3,11s/^# \{0,1\}//p' "$0"; exit 0 ;;
+esac
+
+# Claude Code with .env's secrets, and this folder's own login, settings, history and memory.
+exec "$PY" harness/init.py --launch "$@"

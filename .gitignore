@@ -1,0 +1,20 @@
+# Default-deny: every top-level entry is ignored unless allowed below. Each project repo is its own
+# git repo in a top-level folder, so it stays out of this one without being listed.
+/*
+!/.gitignore
+!/README.md
+!/AGENTS.md
+!/CLAUDE.md
+!/GOAL.md
+!/agent
+!/check.sh
+!/.env.example
+!/.claude/
+!/docs/
+!/harness/
+
+# Machine-local: the login and sessions, local settings, the loop's runtime state.
+.claude/settings.local.json
+.claude/worktrees/
+.DS_Store
+__pycache__/
