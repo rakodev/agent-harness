@@ -29,7 +29,9 @@ The agent pings your phone and waits on these, and decides everything else on it
 `docs/DECISIONS.md`). Delete a line to hand that decision over; add a line to take one back.
 
 - Spending money: a paid plan, a purchase, anything billed.
-- Credentials and accounts: sign-ups, logins, MFA, API keys. It asks you to put them in `.env`.
+- New accounts and credentials it cannot get itself: sign-ups, MFA, keys only you hold. It first uses what this
+  computer already has (a logged-in CLI, `.env`) and creates the tokens that allows; then asks you to run
+  `./agent secret NAME`.
 - Anything irreversible: deleting data or repos, force-pushing, rewriting history.
 - Production: deploys, releases, migrations on real data.
 - Speaking for me: messages to real people, public posts, legal terms.

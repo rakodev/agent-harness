@@ -6,19 +6,21 @@ decision you reserved, or the work being done.
 
 ## Start
 
-In this template, run `init` with the folder your project's harness should live in:
+In this template, run `init` with the folder your project's harness should live in, or with a repo you already have:
 
 ```bash
-./agent init ~/projects/my-project
+./agent init ~/projects/my-project          # a new folder, or one that already holds your repos
+./agent init git@github.com:me/my-app.git   # a repo, by URL or local path
 ```
 
-The folder can be new, or one that already holds your project's repos. It asks what to build and how you'll know it
-is done, which repos to work in (folders already there, git URLs, local paths, or a name for a new one), and whether
-it may push. Then it shows how to get its pings on your phone, and starts working.
+Given a repo, it suggests a folder for the harness (`my-app-agent/`) and clones the repo into it: the agent works on
+that copy, never in your original folder. Then it asks what to build and how you'll know it is done, which repos to
+work in (folders already there, git URLs, local paths, or a name for a new one), and whether it may push. Then it
+shows how to get its pings on your phone, and starts working.
 
 One harness can pursue several goals, each with its own repos, the way one folder can hold a family of tools.
-Inside the harness, `./agent init` adds a goal or changes whether it may push. `GOAL.md` holds every answer, and you
-can edit it any time.
+Inside the harness, `./agent init` adds a goal or changes whether it may push, and `./agent init <repo>` brings in
+another repo with its goal. `GOAL.md` holds every answer, and you can edit it any time.
 
 ## How it runs
 
@@ -39,8 +41,9 @@ flowchart TD
 ```
 
 Each job is a new session, so a long project never runs out of context: the backlog, the archive, the
-decisions log and git are its memory. When you add the secret to `.env` or answer in the item, the loop picks that
-item up again on its own.
+decisions log and git are its memory. It also gets better as it goes: whatever cost a job time (a wrong first try, a
+tool's quirk, a flaky check) becomes a lesson in `.claude/memory/`, committed even when the job failed and read by
+every later session. When you add a secret or answer in the item, the loop picks that item up again on its own.
 
 ## When it needs you
 
@@ -48,11 +51,13 @@ Your phone gets one push per need. `./agent status` lists everything waiting on 
 
 | It asks for | You do |
 |---|---|
-| A secret (`Needs secret: STRIPE_KEY`) | Add `STRIPE_KEY=...` to `.env`. The loop notices and resumes the item |
+| A secret (`Needs secret: STRIPE_KEY`) | `./agent secret STRIPE_KEY`, then paste it (it stays hidden). The loop resumes the item |
 | A decision you reserved | Write your answer into the item in `docs/BACKLOG.md` and delete its `Waiting` line |
 | Help after two failed tries | Read its `Attempt` lines, adjust the item, delete them |
 
-What it may decide alone is in `GOAL.md`: delete a line under "Always ask me first" to hand that decision over.
+It asks for a credential only after trying to get it itself: a CLI already logged in on this computer, a token
+that CLI can create, a local emulator, a free tier with no sign-up. What it may decide alone is in `GOAL.md`: delete
+a line under "Always ask me first" to hand that decision over.
 Every decision it took instead of asking is one line in `docs/DECISIONS.md`, so you can reverse any of them.
 
 ## Commands
@@ -60,11 +65,12 @@ Every decision it took instead of asking is one line in `docs/DECISIONS.md`, so 
 | | |
 |---|---|
 | `./agent` | Talk to the agent (Claude Code): `/next`, `/go`, `/plan`, `/work`, `/commit` |
-| `./agent init` | Add a goal, or change whether it may push |
+| `./agent init [repo]` | Add a goal, or change whether it may push; with a repo, bring it in for a new goal |
 | `./agent work [--once]` | Start the loop (`--once`: one job, in the foreground) |
 | `./agent stop [now]` | Stop after the current job, or at once |
 | `./agent status` | What it is doing, and what waits on you |
 | `./agent ping` | Send a test push to your phone |
+| `./agent secret NAME` | Save a secret in `.env` without showing it |
 | `./agent clone` | On a new machine: clone the repos listed in `AGENTS.md` |
 | `./agent budget` | Check the instruction files against their word budgets |
 

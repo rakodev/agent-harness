@@ -131,7 +131,7 @@ class Harness(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="harness-test-"))
         self.root = self.tmp / "proj"
         init_repo(self.root, {
-            ".gitignore": "/*\n!/.gitignore\n!/GOAL.md\n!/docs/\n!/check.sh\n!/.env.example\n!/harness/\n",
+            ".gitignore": "/*\n!/.gitignore\n!/GOAL.md\n!/docs/\n!/check.sh\n!/.env.example\n!/harness/\n!/.claude/\n",
             "GOAL.md": GOAL, "docs/BACKLOG.md": BACKLOG, "docs/ARCHIVE.md": "# Archive\n\n## Done\n",
             "docs/DECISIONS.md": "# Decisions\n", "check.sh": "#!/bin/bash\necho checked\n",
             ".env.example": "NTFY_TOPIC=\n",
@@ -170,13 +170,14 @@ class Harness(unittest.TestCase):
 
     def test_done_is_evaluated_committed_and_archived(self):
         r = self.run_work([{**HELLO, **worker(files=[("app", "hello.txt")], commits=[("app", "Say hello")],
-                                              decisions=["Plain text over JSON"])},
+                                              decisions=["Plain text over JSON"], lessons=["Hello needs a newline"])},
                            verdict("pass"), planner("blocked", summary="Nothing more.")], "--once")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.log("app")[0], "Say hello")
         self.assertFalse(git(self.root / "app", "status", "--porcelain"))
         self.assertNotIn("### P1 - app: say hello", self.backlog())
         self.assertIn(f"### {TODAY} - app: say hello", (self.root / "docs/ARCHIVE.md").read_text())
+        self.assertIn("- Lessons: Hello needs a newline\n", (self.root / "docs/ARCHIVE.md").read_text())
         self.assertIn("Plain text over JSON - agent, app: say hello", (self.root / "docs/DECISIONS.md").read_text())
         self.assertFalse(git(self.root, "status", "--porcelain"))
         self.assertEqual(git(self.root / "app", "log", "-1", "--format=%ae").strip(), "test@example.com")
@@ -212,6 +213,18 @@ class Harness(unittest.TestCase):
         self.assertFalse((self.root / "app/hello.txt").exists())
         self.assertIn("work: job-", git(self.root / "app", "stash", "list"))
 
+    def test_a_lesson_is_kept_even_when_the_job_fails(self):
+        lesson = {".claude/memory/slow-check.md": "The check needs a warm cache: run it twice.\n",
+                  ".claude/memory/MEMORY.md": "- [Slow check](slow-check.md): run it twice\n"}
+        r = self.run_work([{"edits": {"app/hello.txt": "hello\n", **lesson},
+                            **worker("failed", reason="the check timed out", lessons=["The check needs a warm cache"])}],
+                          "--once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("- Attempt (", self.backlog())
+        self.assertFalse((self.root / "app/hello.txt").exists())  # the try is stashed, the lesson is committed
+        self.assertIn(".claude/memory/slow-check.md", git(self.root, "show", "--name-only", "--format=", "HEAD"))
+        self.assertFalse(git(self.root, "status", "--porcelain"))
+
     def test_waiting_on_a_secret_resumes_once_it_is_in_env(self):
         r = self.run_work([{**HELLO, **worker("waiting", files=[("app", "hello.txt")], secrets=["API_KEY"],
                                               question="An API key from example.com/keys.")},
@@ -219,11 +232,11 @@ class Harness(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("- Needs secret: API_KEY (", self.backlog())
         self.assertIn("API_KEY=", (self.root / ".env.example").read_text())
-        self.assertIn("high\tapp: say hello needs API_KEY in .env", self.pushes())
+        self.assertIn("high\tapp: say hello needs API_KEY: ./agent secret API_KEY", self.pushes())
         self.assertFalse((self.root / "app/hello.txt").exists())  # stashed, not committed
         status = subprocess.run([sys.executable, str(WORK), "--status", "--root", str(self.root)],
                                 capture_output=True, text=True).stdout
-        self.assertIn("waiting on you: app: say hello: add API_KEY to .env", status)
+        self.assertIn("waiting on you: app: say hello: ./agent secret API_KEY", status)
         (self.root / ".env").write_text("API_KEY=abc123def456ghi789jkl000\n")
         (self.tmp / "calls.jsonl").unlink()
         r = self.run_work([{**HELLO, **worker(files=[("app", "hello.txt")])}, verdict("pass")], "--once")
@@ -339,7 +352,8 @@ class Harness(unittest.TestCase):
     def test_planner_fills_the_backlog_then_the_goal_is_met(self):
         (self.root / "docs/BACKLOG.md").write_text(BACKLOG.split("### P1 - app")[0])
         git(self.root, *IDENT, "commit", "-qam", "empty")
-        r = self.run_work([{"edits": {"docs/BACKLOG.md": BACKLOG}, **planner("planned")},
+        r = self.run_work([{"edits": {"docs/BACKLOG.md": BACKLOG, ".claude/memory/app.md": "app is plain text\n"},
+                            **planner("planned")},
                            {**HELLO, **worker(files=[("app", "hello.txt")])}, verdict("pass"),
                            planner("goal_met", summary="hello.txt says hello.")])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -512,6 +526,25 @@ class Harness(unittest.TestCase):
         self.assertIn("is set up", self.pushes())
         self.assertEqual(git(dest, "log", "--format=%s").splitlines()[-1], "Start fresh from the agent harness template")
         self.assertFalse(git(dest, "status", "--porcelain"))  # the loop starts from a clean harness
+        secret = [sys.executable, str(dest / "harness/init.py"), "--secret", "API_KEY"]
+        r = subprocess.run(secret, input="tok3n-value\n", capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("tok3n", r.stdout + r.stderr)
+        self.assertIn("API_KEY=tok3n-value\n", (dest / ".env").read_text())
+        r = subprocess.run(secret, input="other\n", capture_output=True, text=True)  # piped never replaces one
+        self.assertIn("already set", r.stdout + r.stderr)
+        self.assertIn("API_KEY=tok3n-value\n", (dest / ".env").read_text())
+        r = subprocess.run(secret[:-1] + ["OTHER"], input="new\u2028API_KEY=x\n", capture_output=True, text=True)
+        self.assertIn("on one line", r.stdout + r.stderr)
+        for name, value in (("QUOTED", '"in quotes"'), ("DATABASE_URL", "postgresql://me:pw@localhost/db"),
+                            ("PIN", "482951")):
+            r = subprocess.run(secret[:-1] + [name], input=value + "\n", capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        probe = ("from pathlib import Path; from work import read_env, secret_values; root = Path('..').resolve(); "
+                 "print(read_env(root)['QUOTED'], {'postgresql://me:pw@localhost/db', '482951'} <= "
+                 "set(secret_values(root)))")
+        r = subprocess.run([sys.executable, "-c", probe], cwd=dest / "harness", capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), '"in quotes" True', r.stderr)
 
         # a re-run adds a second goal and keeps the first; a local repo without a remote is never pushed to
         lib = self.tmp / "My Lib"
@@ -548,11 +581,82 @@ class Harness(unittest.TestCase):
         self.assertEqual((dest / "notes.txt").read_text(), "mine\n")
         self.assertFalse((dest / "app").exists())
 
+    def test_a_repo_gets_a_harness_beside_it_with_a_copy(self):
+        repo = self.tmp / "shop"
+        init_repo(repo, {"index.html": "hi\n"})
+        git(repo, "remote", "add", "origin", "git@example.com:me/shop.git")
+        (repo / "draft.txt").write_text("not committed\n")
+        r = self.init(INIT, "shop", "--yes", "--goal", "Sell online.", cwd=self.tmp)  # relative to where it runs
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        dest = self.tmp / "shop-agent"
+        self.assertIn("## Goal: Sell online.\n\nRepos: `shop/`\n", (dest / "GOAL.md").read_text())
+        self.assertEqual(git(dest / "shop", "remote", "get-url", "origin").strip(), "git@example.com:me/shop.git")
+        self.assertEqual(git(dest / "shop", "remote", "get-url", "local").strip(), str(repo.resolve()))
+        self.assertIn("uncommitted changes", r.stdout)
+        self.assertEqual(sorted(x.name for x in repo.iterdir()), [".git", "draft.txt", "index.html"])
+        self.assertFalse(git(dest, "status", "--porcelain"))
+        r = self.init(INIT, "shop-agent", "--yes", "--goal", "X.", cwd=self.tmp)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is already a harness", r.stdout + r.stderr)
+
+        # a URL, with the harness folder named; one that cannot be reached is refused before anything is made
+        bare = self.tmp / "lib.git"
+        git(self.tmp, "clone", "-q", "--bare", str(repo), str(bare))
+        r = self.init(INIT, f"file://{self.tmp}/missing.git", self.tmp / "nowhere", "--yes", "--goal", "X.")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("cannot reach", r.stdout + r.stderr)
+        self.assertFalse((self.tmp / "nowhere").exists())
+        r = self.init(INIT, "https://me:s3cret@example.com/me/lib.git", "--yes", "--goal", "X.")
+        self.assertIn("carries a login or token", r.stdout + r.stderr)
+        self.assertNotIn("s3cret", r.stdout + r.stderr)
+        r = self.init(INIT, f"file://{bare}", "lib-home", "--yes", "--goal", "Ship the lib.", cwd=self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(git(self.tmp / "lib-home/lib", "remote", "get-url", "origin").strip(), f"file://{bare}")
+
+        # inside a harness, a repo comes in for a goal of its own; one it cannot take changes nothing
+        r = self.init(dest / "harness/init.py", f"file://{bare}", "--yes", "--goal", "Publish the lib.")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        goal = (dest / "GOAL.md").read_text()
+        self.assertIn("## Goal: Sell online.\n\nRepos: `shop/`\n", goal)
+        self.assertIn("## Goal: Publish the lib.\n\nRepos: `lib/`\n", goal)
+        self.assertTrue((dest / "lib" / "index.html").exists())
+        other = self.tmp / "elsewhere" / "lib"
+        init_repo(other, {"x.txt": "x\n"})
+        r = self.init(dest / "harness/init.py", other, "--yes", "--goal", "Something else.")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Nothing changed", r.stdout + r.stderr)
+        self.assertEqual(goal, (dest / "GOAL.md").read_text())
+
+        # the harness never sits in the repo, never adopts the original, never takes a name of its own files
+        linked = self.tmp / "linked"
+        linked.mkdir()
+        os.symlink(repo, linked / "shop")
+        for where, says in ((repo / "h", "works on a copy of shop"), (self.tmp, "already has a shop"),
+                            (linked, "already has a shop")):
+            r = self.init(INIT, repo, where, "--yes", "--goal", "X.")
+            self.assertIn(says, r.stdout + r.stderr)
+        self.assertEqual(sorted(x.name for x in linked.iterdir()), ["shop"])
+        r = self.init(INIT, f"file://localhost{repo.resolve()}", repo / "h", "--yes")
+        self.assertIn("works on a copy of shop", r.stdout + r.stderr)
+        self.assertFalse((repo / "h").exists())
+        self.assertFalse((repo / "h").exists())
+        docs = self.tmp / "docs"
+        init_repo(docs, {"a.md": "a\n"})
+        r = self.init(INIT, docs, "--yes", "--goal", "X.")
+        self.assertIn("keeps its own docs", r.stdout + r.stderr)
+        self.assertFalse((self.tmp / "docs-agent").exists())
+
     def test_init_refuses_a_repo_or_a_folder_with_clashing_files(self):
         repo = self.tmp / "solo"
         init_repo(repo, {"README.md": "solo\n"})
-        r = self.init(INIT, repo, "--yes", "--goal", "X.")
-        self.assertIn("is a git repo", r.stdout + r.stderr)
+        bare = self.tmp / "solo.git"
+        git(self.tmp, "clone", "-q", "--bare", str(repo), str(bare))
+        before = sorted(x.name for x in bare.iterdir())
+        for args in ((repo, bare), (bare,)):  # a repo, bare or not, is never a harness's folder
+            r = self.init(INIT, *args, "--yes", "--goal", "X.")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertRegex(r.stdout + r.stderr, "is a (bare )?git repo")
+        self.assertEqual(sorted(x.name for x in bare.iterdir()), before)
         busy = self.tmp / "busy"
         busy.mkdir()
         (busy / "README.md").write_text("theirs\n")

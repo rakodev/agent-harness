@@ -12,10 +12,10 @@ what GOAL.md reserves. Read `GOAL.md` first: it is the owner's, and where anythi
 | `docs/ARCHIVE.md`, `git log` | What is already done |
 | `docs/DECISIONS.md` | Every choice you made instead of asking, one dated line each |
 | `docs/FOLLOWUPS.md`, `docs/plans/` | Ideas not ready to be items; designs for items too big for their bullets |
-| `.claude/memory/` | Lessons for future sessions: one fact per file, indexed in `MEMORY.md` |
+| `.claude/memory/` | Lessons, above all what cost time before: one fact per file, indexed in `MEMORY.md`. Read it first |
 | `check.sh` | The project's health gate: build, tests, lint. Green before anything is called done |
 | `harness/` | The loop (`work.py`) and its prompts, phone pings (`notify.py`), the reviewer. The owner's |
-| `.env` | Secrets and the phone topic. Never read, print or commit it: secrets reach you as environment variables |
+| `.env` | Secrets and the phone topic. Never read, print or commit it: secrets reach you as environment variables, and `./agent secret NAME` adds one |
 
 ## Repos
 
@@ -30,6 +30,10 @@ Each is its own git repo in a top-level folder, ignored by this harness repo, so
 - **Decide, don't ask.** Take the item's recommendation, else what current best practice says (check the docs, not
   memory, for anything that is not routine), else the simplest option, and log the choice in `docs/DECISIONS.md`.
   Ask only for what GOAL.md's "Always ask me first" lists.
+- **Get access yourself.** A credential or permission you lack: first use what this computer has (`.env`, a CLI
+  already logged in, a token or key it can create, a local emulator, a free tier with no sign-up), save a secret you
+  obtain with `<command> | ./agent secret NAME`, and log it in `docs/DECISIONS.md`. Only a new account, MFA, a
+  payment or a decision GOAL.md reserves needs the owner.
 - **The owner's part, done right.** When only the owner can unblock something, first do everything that does not
   need them, then ask once and exactly: the secret's name and where to get it, the decision with its options and
   your recommendation, the command to run. In the loop that is a `waiting` result; interactively, one question
@@ -58,8 +62,10 @@ the backlog.
 
 ## Keeping the harness sharp
 
-- When something fails twice the same way, fix the cause, not the instance: the missing check, script, doc line or
-  memory that would have prevented it.
+- **Never lose the same time twice.** Before you finish, record what cost you time (a wrong first approach, a
+  command that took several tries, a tool or machine quirk, a fact you had to dig for) in `.claude/memory/`,
+  updating the file that covers it. When something fails twice the same way, fix the cause, not the instance: the
+  missing check, script, doc line or memory that would have prevented it.
 - A durable lesson goes in `.claude/memory/`; a rule every session needs goes here; a procedure needed only in one
   area goes in a skill (`.claude/skills/`) with a one-line pointer here. State the rule, not the incident.
 - These files load into every session, so they have word budgets (`./agent budget`). A file over its budget never

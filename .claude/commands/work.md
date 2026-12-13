@@ -13,5 +13,5 @@ Arguments, may be empty: $ARGUMENTS
 
 While it runs, leave the repos alone: it commits only the files its job reports, and halts if a repo's HEAD moves
 under it. My way back from what it leaves: answer a `Waiting on the owner` item by writing the decision into it and
-deleting that bullet; add a `Needs secret` name to `.env` (the loop resumes the item itself); retry a failed item by
+deleting that bullet; give a `Needs secret` name with `./agent secret NAME` (the loop resumes the item itself); retry a failed item by
 deleting its `Attempt` bullets.

@@ -9,6 +9,7 @@
     "question",
     "secrets",
     "reason",
+    "lessons",
     "files",
     "commits"
   ],
@@ -45,6 +46,12 @@
     },
     "reason": {
       "type": "string"
+    },
+    "lessons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     },
     "commits": {
       "type": "array",

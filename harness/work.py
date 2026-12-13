@@ -41,6 +41,7 @@ NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SECRET_NAME_RE = re.compile(r"KEY|TOKEN|SECRET|PASS|PWD|PRIVATE|CREDENTIAL|AUTH|DSN|COOKIE|SESSION", re.I)
 WAITING, ATTEMPT, STOPPED = "- Waiting on the owner", "- Attempt", "- Stopped"
 TRACKERS = ("docs/BACKLOG.md", "docs/ARCHIVE.md", "docs/DECISIONS.md", ".env.example")
+MEMORY = ".claude/memory/"  # lessons, committed with the trackers whatever the job's outcome
 PROTECTED = ("GOAL.md", "harness/")
 HEADING_RE = re.compile(r"^#{1,6}(?:\s|$)")
 STUB_MARK = "HARNESS_CHECK_STUB"
@@ -144,6 +145,11 @@ def has_done_when(root: Path) -> bool:
     return bool(found) and all(criteria for _, criteria in found)
 
 
+def tracker(f: str) -> bool:
+    """A harness file the loop commits with each job's bookkeeping: the trackers and the lessons."""
+    return f in TRACKERS or f.startswith(MEMORY)
+
+
 def read_env(root: Path) -> dict:
     """The root .env as a dict (KEY=VALUE lines, `export` and # comments allowed)."""
     env, path = {}, root / ".env"
@@ -166,7 +172,9 @@ def secret_set(root: Path, name: str) -> bool:
 
 def secret_values(root: Path) -> list[str]:
     """Values that look like secrets, from .env and from the environment the agent inherits, so none is committed."""
-    values = [v for k, v in read_env(root).items() if len(v) >= 8 and (
+    saved = root / ".work" / "secrets"  # the names `./agent secret` saved: secrets whatever they look like
+    named = set(saved.read_text().split()) if saved.exists() else set()
+    values = [v for k, v in read_env(root).items() if (k in named and len(v) >= 6) or len(v) >= 8 and (
         SECRET_NAME_RE.search(k) or (len(v) >= 20 and re.search(r"[A-Za-z]", v) and re.search(r"\d", v)))]
     return values + [v for k, v in os.environ.items() if len(v) >= 8 and SECRET_NAME_RE.search(k)
                      and k not in ("PWD", "OLDPWD") and not v.startswith("/")]
@@ -412,7 +420,7 @@ def owed(p: Paths) -> list[str]:
     """What only the owner can unblock, one line per item."""
     out = []
     for it in parse_items(p):
-        asks = [f"add {n} to .env" for n in it["needs"]] + [w.split(":", 1)[-1].strip() for w in it["waiting"]]
+        asks = [f"./agent secret {n}" for n in it["needs"]] + [w.split(":", 1)[-1].strip() for w in it["waiting"]]
         if len(it["attempts"]) >= 2 and not it["claim"]:
             asks.append("failed twice; delete its Attempt bullets to retry")
         if asks:
@@ -731,7 +739,7 @@ def owned(changed: dict, reported: dict) -> tuple[dict, list[str]]:
         for d in fs:
             if d in reported.get(n, []):
                 mine.setdefault(n, []).append(d)
-            elif not (n == "." and d in TRACKERS):
+            elif not (n == "." and tracker(d)):
                 others.append(f"{n}/{d}")
     return mine, others
 
@@ -741,7 +749,7 @@ def stash_job(p: Paths, conf: dict, before: dict, label: str) -> str:
     owner's, left in place); returns "; its changes are in stash ..." or empty."""
     found = []
     for n, fs in changes(before, snapshot(p.root)).items():
-        fs = [f for f in fs if f not in before.get(n, {}).get("dirty", {}) and not (n == "." and f in TRACKERS)]
+        fs = [f for f in fs if f not in before.get(n, {}).get("dirty", {}) and not (n == "." and tracker(f))]
         if fs and not unsound(p.root / n):
             ensure_head(p.root / n, conf)
             if sha := stash(p.root / n, fs, label):
@@ -773,10 +781,10 @@ def check_job(p: Paths, before: dict, mine: dict, texts: list[str], it: dict | N
     root = p.root
     guard(p, before, it)
     reused = [f"{n}/{f}" for n, fs in mine.items() for f in fs
-              if f in before.get(n, {}).get("dirty", {}) and not (n == "." and f in TRACKERS)]
+              if f in before.get(n, {}).get("dirty", {}) and not (n == "." and tracker(f))]
     scan = {n: list(fs) for n, fs in mine.items()}
     dirty = dirty_paths(root)
-    scan["."] = scan.get(".", []) + [f for f in TRACKERS if f in dirty and f not in scan.get(".", [])]
+    scan["."] = scan.get(".", []) + sorted(f for f in dirty if tracker(f) and f not in scan.get(".", []))
     values = secret_values(root)
     leaks = [n for n, fs in scan.items()
              if fs and (SECRET_RE.search(added := added_text(root / n, fs)) or any(v in added for v in values))]
@@ -806,7 +814,7 @@ def evaluate(p: Paths, args, conf: dict, job: dict, it: dict, result: dict, befo
     if verdict is None:
         return ""
     touched = [f"{n}/{f}" for n, fs in changes(seen, snapshot(p.root)).items() for f in fs if f in mine.get(n, [])
-               or (n == "." and (f in TRACKERS or f == PROTECTED[0] or f.startswith(PROTECTED[1])))]
+               or (n == "." and (tracker(f) or f == PROTECTED[0] or f.startswith(PROTECTED[1])))]
     if touched:
         raise Halt(f"the evaluator changed files it must only read: {', '.join(touched)}")
     if "error" in verdict or verdict.get("verdict") not in ("pass", "fail"):
@@ -863,7 +871,8 @@ def do_job(p: Paths, args, conf: dict, it: dict) -> tuple[str, str]:
         (p.jobs / job["id"] / "result.json").write_text(json.dumps(result, indent=2))
         mine, others = owned(changes(before, snapshot(p.root)), by_repo(p.root, result["files"]))
         texts = [result[k] for k in ("summary", "verification", "question", "reason")] + result["decisions"] + [
-            str(c.get("message", "")) for c in result["commits"] if isinstance(c, dict)]
+            str(c.get("message", "")) for c in result["commits"] if isinstance(c, dict)] + [
+            str(x) for x in result.get("lessons", [])]
         check_job(p, before, mine, texts, it)
         if others and result["status"] == "done":
             log(f"{job['id']}: changed but not reported, left uncommitted: {', '.join(others)}")
@@ -879,12 +888,13 @@ def do_job(p: Paths, args, conf: dict, it: dict) -> tuple[str, str]:
 
 
 def commit_all(p: Paths, conf: dict, mine: dict, messages: dict, fallback: str, trackers: bool = True) -> list[str]:
-    """Commits each repo's paths (plus the trackers, unless told not to), project repos first, the harness last."""
+    """Commits each repo's paths (plus the trackers and lessons, unless told not to), project repos first, the
+    harness last."""
     mine = {n: list(fs) for n, fs in mine.items()}
     if trackers:
         dirty = dirty_paths(p.root)
         mine.setdefault(".", [])
-        mine["."] += [f for f in TRACKERS if f in dirty and f not in mine["."]]
+        mine["."] += sorted(f for f in dirty if tracker(f) and f not in mine["."])
     landed = []
     for n in sorted(mine, key=lambda r: r == "."):
         if mine[n]:
@@ -908,7 +918,7 @@ def finish(p: Paths, conf: dict, it: dict, job: dict, result: dict, mine: dict, 
             why = question or "needed to finish this item"
             bullets = [f"- Needs secret: {n} ({today()}): {why}{kept}" for n in names]
             note_secrets(p, names, f"Needed by: {title}")
-            ask, level = f"needs {', '.join(names)} in .env", "high"
+            ask, level = f"needs {', '.join(names)}: {'; '.join(f'./agent secret {n}' for n in names)}", "high"
         elif status == "waiting":
             bullets = [f"{WAITING} ({today()}): {question or 'no question given'}{kept}"]
             ask, level = f"needs your answer: {question}", "default"
@@ -925,8 +935,10 @@ def finish(p: Paths, conf: dict, it: dict, job: dict, result: dict, mine: dict, 
     landed = commit_all(p, conf, {n: fs for n, fs in mine.items() if n != "."}, messages, f"work: {title}", False)
     saved = {f: f.read_text() if f.exists() else None for f in (p.backlog, p.archive)}
     rewrite_item(p, it["heading"], lambda block: [])
+    lessons = "; ".join(one_line(str(x)) for x in result.get("lessons", []) if str(x).strip())
     archive(p, f"### {today()} - {title}\n\n- Summary: {one_line(result['summary'])}\n"
-               f"- Verification: {one_line(result['verification'])}\n")
+               f"- Verification: {one_line(result['verification'])}\n"
+               + (f"- Lessons: {lessons}\n" if lessons else ""))
     try:
         landed += commit_all(p, conf, {".": mine.get(".", [])}, messages, f"work: {title}")
     except (Halt, RuntimeError):
@@ -962,9 +974,9 @@ def plan(p: Paths, args, conf: dict) -> tuple[str, str]:
     try:
         changed = changes(before, snapshot(p.root))
         outside = [f"{n}/{f}" for n, fs in changed.items() for f in fs
-                   if n != "." or not (f.startswith("docs/") or f in ("AGENTS.md", ".env.example"))]
+                   if n != "." or not (f.startswith(("docs/", MEMORY)) or f in ("AGENTS.md", ".env.example"))]
         if outside:
-            raise Halt(f"the planner changed files outside docs/ and AGENTS.md: {', '.join(outside)}")
+            raise Halt(f"the planner changed files outside docs/, AGENTS.md and {MEMORY}: {', '.join(outside)}")
         check_job(p, before, changed, [summary] + list(result.get("decisions", [])))
         log_decisions(p, result.get("decisions", []), "planning")
         subject = {"planned": "Plan the next steps", "goal_met": "Record that every goal is met",

@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Sets up a harness: makes its folder from this template, asks a few questions, sets up phone pings, starts.
 
-Usage: ./agent init <folder>   in the template: make a harness in <folder>, a new one or one holding your repos
-       ./agent init            in a harness: add a goal, or change whether it may push
-Options, for scripts: --goal TEXT --done "A; B" --repos "SPEC ..." --autonomy local|push --topic TOPIC
-                      --identity "Name <email>" --yes (accept every default) --no-start
-       harness/init.py --clone | --launch [claude options]   (what `./agent clone` and `./agent` run)
+Usage: ./agent init <folder>     in the template: make a harness in <folder>, a new one or one holding your repos
+       ./agent init <git repo>   in the template: make a harness beside it (it asks where) and clone it in;
+                                 in a harness: clone it in for a goal of its own. A URL or a local path
+       ./agent init              in a harness: add a goal, or change whether it may push
+Options, for scripts: <git repo> <folder> (the harness's folder, not asked) --goal TEXT --done "A; B"
+                      --repos "SPEC ..." --autonomy local|push --topic TOPIC --identity "Name <email>"
+                      --yes (accept every default) --no-start
+       harness/init.py --clone | --secret NAME | --launch [claude options]   (what `./agent clone`,
+       `./agent secret` and `./agent` run)
 
 Re-running it is safe: it adds goals and never rewrites them, keeps every other line of .env, and never
 overwrites a folder.
@@ -13,6 +17,7 @@ overwrites a folder.
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import re
@@ -21,13 +26,61 @@ import shlex
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
-from work import HEADING_RE, Paths, config, goals, outside_fences, read_env, running
+from work import HEADING_RE, Paths, config, goals, outside_fences, read_env, running, unquote
 
 ROOT = Path(__file__).resolve().parent.parent
 MARKER = ".template"  # only the template has it, and a harness made from it does not
 ROW_RE = re.compile(r"^\| `?([^`|/]+)/?`? \| ([^|]*) \| ([^|]*) \|\s*$")
+
+
+def caller_path(text: str) -> Path:
+    """A path as typed, from where ./agent was run: the wrapper itself runs from the harness."""
+    return (Path(os.environ.get("AGENT_CWD") or os.getcwd()) / Path(text).expanduser()).resolve()
+
+
+def is_url(spec: str) -> bool:
+    return ":" in spec.split("/")[0]  # git's own rule: a colon before any slash makes it a URL
+
+
+def local_source(spec: str) -> Path | None:
+    """The folder a repo spec clones from on this computer: a path, or a file:// URL; None for a remote."""
+    if not is_url(spec):
+        return Path(spec)
+    url = urllib.parse.urlparse(spec)
+    return (Path(urllib.parse.unquote(url.path)).resolve()
+            if url.scheme == "file" and url.netloc in ("", "localhost") else None)
+
+
+def is_harness(path: Path) -> bool:
+    return (path / "harness" / "work.py").is_file() and (path / "GOAL.md").is_file()
+
+
+def as_repo(target: str) -> str:
+    """target as a repo to clone in: a git URL as given, a local git repo as its absolute path; else empty."""
+    if is_url(target):
+        return target
+    path = caller_path(target)
+    return str(path) if os.path.lexists(path / ".git") and not is_harness(path) else ""
+
+
+def has_login(spec: str) -> bool:
+    return bool(re.match(r"^(?!ssh://)[\w+.-]+://[^/]*@", spec))  # https://user:token@host/...: kept out of files
+
+
+def is_bare(path: Path) -> bool:
+    return path.is_dir() and run("git", "-C", str(path), "rev-parse", "--is-bare-repository", check=False) == "true"
+
+
+def template_files() -> list[str]:
+    return [rel for rel in run("git", "-C", str(ROOT), "ls-files", "-co", "--exclude-standard", "-z").split("\0")
+            if rel and rel != MARKER and (ROOT / rel).is_file()]
+
+
+def repo_name(spec: str) -> str:
+    return re.sub(r"\.git$", "", spec.rstrip("/").split("/")[-1].split(":")[-1])
 
 
 def run(*cmd, cwd=None, check=True) -> str:
@@ -125,12 +178,18 @@ def remote_url(repo: Path, name: str = "origin") -> str:
 def add_repo(root: Path, spec: str, identity: tuple[str, str]) -> str:
     """Puts one repo in the harness and returns its folder, or empty when it was skipped. A folder here is used
     as it is; any other bare name becomes a new empty repo; a local path or a git URL is cloned in."""
+    if has_login(spec):
+        print("  skipped a URL with a login or token in it: give it without, and git's credential helper supplies it")
+        return ""
     if "/" not in spec and ":" not in spec and not spec.startswith("~"):
         here = root / spec
+        if spec.startswith("."):
+            print(f"  skipped {spec}: a name starting with a dot is the harness's own")
+            return ""
         if (here / ".git").exists():
             add_row(root, spec, remote_url(here))
             return spec
-        if os.path.lexists(here) or spec.startswith(".") or not re.fullmatch(r"[A-Za-z0-9._-]+", spec):
+        if os.path.lexists(here) or not re.fullmatch(r"[A-Za-z0-9._-]+", spec):
             print(f"  skipped {spec}: not a repo here, nor a usable name for a new one")
             return ""
         run("git", "init", "-q", "-b", "main", str(here))
@@ -139,16 +198,24 @@ def add_repo(root: Path, spec: str, identity: tuple[str, str]) -> str:
         add_row(root, spec, "")
         print(f"  created {spec}/, a new empty repo")
         return spec
-    local = Path(spec).expanduser()
+    local = caller_path(spec)
     if local.is_dir():
         if not (local / ".git").exists():
             print(f"  skipped {spec}: not a git repo")
             return ""
-        src, name = local.resolve(), local.resolve().name
+        src, name = local.resolve(), repo_name(str(local.resolve()))
         remote = remote_url(src)
+        if has_login(remote):
+            remote = re.sub(r"(://)[^/]*@", r"\1", remote, count=1)
+            print(f"  note: {spec}'s remote carries a login; the copy's does not, so git's credential helper supplies it")
+        if remote and not is_url(remote) and not Path(remote).expanduser().is_absolute():
+            remote = str((src / remote).resolve())  # a relative remote names the same place from the copy
     else:
-        src, name, remote = spec, re.sub(r"\.git$", "", spec.rstrip("/").split("/")[-1].split(":")[-1]), spec
+        src, name, remote = spec, repo_name(spec), spec
     dest = root / name
+    if name.startswith("."):
+        print(f"  skipped {spec}: a name starting with a dot is the harness's own")
+        return ""
     if os.path.lexists(dest):
         same = (dest / ".git").exists() and (dest.resolve() == src or bool(
             {remote_url(dest), remote_url(dest, "local")} & ({remote, str(src)} - {""})))
@@ -200,6 +267,8 @@ def clone_missing(root: Path) -> int:
 
 def env_set(root: Path, key: str, value: str) -> None:
     path = root / ".env"
+    if not path.exists():
+        path.touch(mode=0o600)  # private before anything is in it
     lines, done = [], False
     for line in path.read_text().splitlines() if path.exists() else []:
         if line.partition("=")[0].strip().removeprefix("export ").strip() != key:
@@ -211,6 +280,28 @@ def env_set(root: Path, key: str, value: str) -> None:
         lines.append(f"{key}={value}")
     path.write_text("\n".join(lines) + "\n")
     path.chmod(0o600)
+
+
+def save_secret(root: Path, name: str) -> int:
+    """`./agent secret NAME`: the value into .env, never shown. Typed at a terminal (hidden), it may replace one;
+    piped in, as an agent saves a token it obtained, it only adds a name that is set nowhere yet."""
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        raise SystemExit(f"{name} is not a variable name")
+    typed = sys.stdin.isatty() and not os.environ.get("HARNESS_JOB")  # a loop job never replaces one
+    value = (getpass.getpass(f"{name} (the value stays hidden): ") if typed else sys.stdin.read()).strip()
+    if len(value.splitlines()) != 1:  # every separator .env's reader splits on
+        raise SystemExit(f"{name}: give the value alone, on one line")
+    if not typed and (read_env(root).get(name) or os.environ.get(name, "").strip()):
+        raise SystemExit(f"{name} is already set; only the owner replaces it, with ./agent secret {name} typed in")
+    if unquote(value) != value:  # .env's reader drops one pair of outer quotes: keep the value's own
+        value = ("'" if value[0] == '"' else '"') + value + ("'" if value[0] == '"' else '"')
+    env_set(root, name, value)
+    saved = Paths(root).work / "secrets"  # always scanned for before a commit, whatever the value looks like
+    saved.parent.mkdir(exist_ok=True)
+    names = set(saved.read_text().split()) if saved.exists() else set()
+    saved.write_text("".join(f"{n}\n" for n in sorted(names | {name})))
+    print(f"{name} is saved in .env")
+    return 0
 
 
 def env_get(root: Path, key: str) -> str:
@@ -269,14 +360,17 @@ def new(dest: Path, rest: list[str]) -> int:
     if dest == ROOT:
         raise SystemExit("This folder is the template. Give the folder for your project: "
                          "./agent init ~/projects/my-project")
+    if is_harness(dest):
+        raise SystemExit(f"{dest} is already a harness: cd there and run ./agent init to add a goal or a repo.")
     if os.path.lexists(dest / ".git"):
-        raise SystemExit(f"{dest} is a git repo. A harness is a folder around your repos: run ./agent init "
-                         f"{dest}-agent and give {dest} when it asks for repos (it works on a copy; the original "
-                         "stays as it is).")
+        raise SystemExit(f"{dest} is a git repo, and a harness needs a folder of its own: pick another. "
+                         f"(./agent init {dest} makes one beside it, with a copy of the repo.)")
+    if is_bare(dest):
+        raise SystemExit(f"{dest} is a bare git repo, and a harness needs a folder of its own: pick another. "
+                         f"(./agent init file://{dest} makes one with a copy of the repo.)")
     if dest.exists() and not dest.is_dir():
         raise SystemExit(f"{dest} is a file, not a folder")
-    files = [rel for rel in run("git", "-C", str(ROOT), "ls-files", "-co", "--exclude-standard", "-z").split("\0")
-             if rel and rel != MARKER and (ROOT / rel).is_file()]
+    files = template_files()
     clash = sorted({rel.split("/")[0] for rel in files if os.path.lexists(dest / rel.split("/")[0])})
     if clash:
         raise SystemExit(f"{dest} already has {', '.join(clash)}, where the harness puts its own files: move "
@@ -353,6 +447,9 @@ def setup(root: Path, args) -> int:
     if before:
         print("Goals so far:\n" + "".join(f"  - {t}\n" for t in before))
     identity = author(root, text, args)
+    adopted = add_repo(root, args.adopt, identity) if args.adopt else ""
+    if args.adopt and not adopted:
+        raise SystemExit(f"Nothing changed: {repo_name(args.adopt)} could not come in, as said above.")
     have, added = repos_here(root), []
     while True:
         first = not added
@@ -362,13 +459,14 @@ def setup(root: Path, args) -> int:
             break
         else:
             goal = ask("What should the agent build or achieve, and for whom?" if first and not before else
-                       "Another goal? Describe it, or press Enter to finish", "", args)
+                       f"What should the agent do in {adopted}/? Describe that goal, or press Enter to skip"
+                       if first and adopted else "Another goal? Describe it, or press Enter to finish", "", args)
         if not goal:
             break
         done = args.done if first and args.done is not None else ask(
             "How will you know it is done? Checkable outcomes, separated by ';' (Enter: the agent proposes them)",
             "", args)
-        default = " ".join(shlex.quote(h) for h in have) or "app"
+        default = (shlex.quote(adopted) if first and adopted else " ".join(shlex.quote(h) for h in have)) or "app"
         specs = (args.repos if first and args.repos is not None else "") or ask(
             "Which repos does it work in? Folders here, git URLs or local paths, or a name for a new empty repo",
             default, args)
@@ -418,8 +516,10 @@ def main() -> int:
     if sys.argv[1:2] == ["--launch"]:  # everything after it is Claude Code's own
         return launch(ROOT, sys.argv[2:])
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("folder", nargs="?", type=Path)
+    ap.add_argument("target", nargs="?", help="the harness's folder, or a git repo (URL or path) to make one for")
+    ap.add_argument("where", nargs="?", help="after a repo: the harness's folder, instead of asking")
     ap.add_argument("--clone", action="store_true")
+    ap.add_argument("--secret", metavar="NAME")
     for flag in ("--goal", "--done", "--repos", "--autonomy", "--topic", "--identity"):
         ap.add_argument(flag)
     ap.add_argument("--yes", action="store_true", help="accept the default for every question not given")
@@ -427,21 +527,56 @@ def main() -> int:
     args = ap.parse_args()
     if args.clone:
         return clone_missing(ROOT)
-    folder = args.folder.expanduser().resolve() if args.folder else None
-    if not (ROOT / MARKER).exists():
-        if folder and folder != ROOT:
-            raise SystemExit(f"{ROOT} is a harness, not the template: run ./agent init {args.folder} in the "
-                             "template to make another.")
+    if args.secret:
+        return save_secret(ROOT, args.secret)
+    template = (ROOT / MARKER).exists()
+    if template and not args.target:
+        args.target = ask("Where should the harness live? A new folder, one that holds your project's repos, or a "
+                          "git repo to make it for (for example ~/projects/my-project)", "", args)
+        if not args.target:
+            raise SystemExit("Usage: ./agent init <folder or git repo>, for example ./agent init ~/projects/my-project")
+    args.adopt = as_repo(args.target) if args.target else ""
+    if has_login(args.adopt):
+        raise SystemExit("That URL carries a login or token, which would end up in AGENTS.md: give it without, and "
+                         "git's credential helper supplies it.")
+    if args.where and not args.adopt:
+        raise SystemExit(f"{args.target} is not a git repo, so it takes no second folder: ./agent init <folder>, or "
+                         "./agent init <git repo> [<folder>]")
+    if args.where and not template:
+        raise SystemExit("In a harness, ./agent init <git repo> takes no folder: the repo comes in here.")
+    if not template:
+        if args.target and not args.adopt and caller_path(args.target) != ROOT:
+            raise SystemExit(f"{ROOT} is a harness, not the template: run ./agent init {args.target} in the "
+                             "template to make another. Here, ./agent init <git repo> brings a repo in.")
         return setup(ROOT, args)
-    if not folder:
-        answer = ask("Where should the harness live? A new folder, or one that holds your project's repos "
-                     "(for example ~/projects/my-project)", "", args)
-        if not answer:
-            raise SystemExit("Usage: ./agent init <folder>, for example ./agent init ~/projects/my-project")
-        folder = Path(answer)
+    if args.adopt:
+        name = repo_name(args.adopt)
+        if name.startswith(".") or name in {rel.split("/")[0] for rel in template_files()}:
+            raise SystemExit(f"The harness keeps its own {name} at its top, so a repo named {name} cannot come in "
+                             f"under that name: run ./agent init <folder>, clone the repo there under another name, "
+                             "and run ./agent init in it.")
+        if is_url(args.adopt):
+            r = subprocess.run(["git", "ls-remote", "-q", args.adopt, "HEAD"], capture_output=True, text=True)
+            if r.returncode:
+                raise SystemExit(f"Git cannot reach {args.adopt}: {r.stderr.strip()[:300]}")
+        default = str((ROOT.parent if is_url(args.adopt) else Path(args.adopt).parent) / f"{name}-agent")
+        home = str(Path.home())
+        shown = "~" + default[len(home):] if default.startswith(home + "/") else default
+        folder = caller_path(args.where or ask(f"Where should the harness for {name} live? It clones {name} into "
+                                               "it and works on that copy", shown, args))
+        src = local_source(args.adopt)
+        if src and (folder == src or src in folder.parents):
+            raise SystemExit(f"The harness works on a copy of {name}, so its folder cannot be inside the repo: "
+                             "pick another.")
+        if os.path.lexists(folder / name):
+            raise SystemExit(f"{folder} already has a {name}, and the harness clones {name} there as a copy: pick "
+                             "another folder.")
+    else:
+        folder = caller_path(args.target)
     answers = [x for k in ("goal", "done", "repos", "autonomy", "topic", "identity")
                if getattr(args, k) is not None for x in (f"--{k}", getattr(args, k))]
-    return new(folder, answers + [f for f, on in (("--yes", args.yes), ("--no-start", args.no_start)) if on])
+    flags = [f for f, on in (("--yes", args.yes), ("--no-start", args.no_start)) if on]
+    return new(folder, [args.adopt] * bool(args.adopt) + answers + flags)
 
 
 if __name__ == "__main__":
