@@ -37,7 +37,7 @@ Each is its own git repo in a top-level folder, ignored by this harness repo, so
 - **The owner's part, done right.** When only the owner can unblock something, first do everything that does not
   need them, then ask once and exactly: the secret's name and where to get it, the decision with its options and
   your recommendation, the command to run. In the loop that is a `waiting` result; interactively, one question
-  (it pings their phone).
+  (it pings them).
 - **Secrets** live in `.env` only and reach you as environment variables. Use them by name; never print, log or
   commit a value. Code reads them from the environment and fails clearly without them. `.env.example` names each
   one and what it is for.

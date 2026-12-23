@@ -4,6 +4,20 @@ A starting point for a project that an AI agent builds on its own toward the goa
 item at a time, checks its own work, commits, and pings your phone only when it truly needs you: a credential, a
 decision you reserved, or the work being done.
 
+## Before you start
+
+You need macOS or Linux with:
+
+- [Claude Code](https://code.claude.com/docs/en/setup) and a Claude account. Each harness keeps its own login; the
+  first `./agent` asks for it.
+- `git` and Python 3.9 or newer, with nothing to install through pip.
+- `jq`, for the usage limits in the status line (optional).
+
+**It uses your Claude limits while you are away.** Every job is a worker session plus an evaluator session, on Opus
+at high effort by default, and the loop goes on until every goal is met, waiting out a limit it reaches. To spend
+less, set `model: sonnet` or a lower `effort` in `GOAL.md`. To try it out, run one job with `./agent work --once`, or
+a few with `./agent work --max-jobs 3`. The status line in `./agent` shows how much of your limits is used.
+
 ## Start
 
 In this template, run `init` with the folder your project's harness should live in, or with a repo you already have:
@@ -16,7 +30,7 @@ In this template, run `init` with the folder your project's harness should live 
 Given a repo, it suggests a folder for the harness (`my-app-agent/`) and clones the repo into it: the agent works on
 that copy, never in your original folder. Then it asks what to build and how you'll know it is done, which repos to
 work in (folders already there, git URLs, local paths, or a name for a new one), and whether it may push. Then it
-shows how to get its pings on your phone, and starts working.
+offers to ping your phone when it needs you (optional), and starts working.
 
 One harness can pursue several goals, each with its own repos, the way one folder can hold a family of tools.
 Inside the harness, `./agent init` adds a goal or changes whether it may push, and `./agent init <repo>` brings in
@@ -47,7 +61,10 @@ every later session. When you add a secret or answer in the item, the loop picks
 
 ## When it needs you
 
-Your phone gets one push per need. `./agent status` lists everything waiting on you.
+Your phone gets one push per need, titled with the harness and, from a Claude Code session, the session's name: it
+says what is waiting (the question, the permission, Claude's last words). Phone pings are optional: if you said no at
+`./agent init`, they show on this computer instead (a desktop notification on macOS). `./agent status` lists
+everything waiting on you.
 
 | It asks for | You do |
 |---|---|
@@ -65,7 +82,7 @@ Every decision it took instead of asking is one line in `docs/DECISIONS.md`, so 
 | | |
 |---|---|
 | `./agent` | Talk to the agent (Claude Code): `/next`, `/go`, `/plan`, `/work`, `/commit` |
-| `./agent init [repo]` | Add a goal, or change whether it may push; with a repo, bring it in for a new goal |
+| `./agent init [repo]` | Add a goal, or change whether it may push; with a repo, bring it in for a new goal. `--no-phone` turns phone pings off |
 | `./agent work [--once]` | Start the loop (`--once`: one job, in the foreground) |
 | `./agent stop [now]` | Stop after the current job, or at once |
 | `./agent status` | What it is doing, and what waits on you |
@@ -103,3 +120,8 @@ function (`agent_cmd` in `harness/work.py`); another CLI with headless JSON outp
 Built on Anthropic's [effective harnesses for long-running agents](https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents)
 and [harness design for long-running apps](https://www.anthropic.com/research/harness-design-long-running-apps),
 and OpenAI's [harness engineering](https://openai.com/index/harness-engineering/).
+
+## License
+
+[MIT](LICENSE). The license file is not copied into the harnesses you make: what your agent builds is yours, under
+whatever license you choose.

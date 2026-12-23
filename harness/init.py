@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sets up a harness: makes its folder from this template, asks a few questions, sets up phone pings, starts.
+"""Sets up a harness: makes its folder from this template, asks a few questions, offers phone pings, starts.
 
 Usage: ./agent init <folder>     in the template: make a harness in <folder>, a new one or one holding your repos
        ./agent init <git repo>   in the template: make a harness beside it (it asks where) and clone it in;
@@ -7,7 +7,7 @@ Usage: ./agent init <folder>     in the template: make a harness in <folder>, a 
        ./agent init              in a harness: add a goal, or change whether it may push
 Options, for scripts: <git repo> <folder> (the harness's folder, not asked) --goal TEXT --done "A; B"
                       --repos "SPEC ..." --autonomy local|push --topic TOPIC --identity "Name <email>"
-                      --yes (accept every default) --no-start
+                      --no-phone (no phone pings) --yes (accept every default) --no-start
        harness/init.py --clone | --secret NAME | --launch [claude options]   (what `./agent clone`,
        `./agent secret` and `./agent` run)
 
@@ -76,7 +76,7 @@ def is_bare(path: Path) -> bool:
 
 def template_files() -> list[str]:
     return [rel for rel in run("git", "-C", str(ROOT), "ls-files", "-co", "--exclude-standard", "-z").split("\0")
-            if rel and rel != MARKER and (ROOT / rel).is_file()]
+            if rel and rel not in (MARKER, "LICENSE") and (ROOT / rel).is_file()]
 
 
 def repo_name(spec: str) -> str:
@@ -407,12 +407,24 @@ def author(root: Path, text: str, args) -> tuple[str, str]:
 
 
 def phone(root: Path, args) -> bool:
-    """Saves the topic pings go to and, the first time, shows how to get them on the phone and sends a test.
-    False only when the test did not arrive."""
+    """Asks whether pings go to the owner's phone. If so, saves the topic and, the first time, shows how to get
+    them on the phone and sends a test. Optional: without a topic, pings stay on this computer (a desktop
+    notification on macOS) and ./agent status lists what waits. False only when the test did not arrive."""
     from notify import push
     known, tested = env_get(root, "NTFY_TOPIC"), Paths(root).work / "phone-tested"
-    if known and not args.topic and tested.exists():
+    off = Paths(root).work / "phone-off"  # the owner said no; asked again at each ./agent init, no as the default
+    if known and not args.topic and not args.no_phone and tested.exists():
         return True
+    wanted = not args.no_phone and (bool(args.topic) or ask(
+        "Ping your phone when it needs you? Through ntfy, a free app with no account (y/n; n keeps the pings on "
+        "this computer)", "n" if off.exists() else "y", args).lower().startswith("y"))
+    if not wanted:
+        env_set(root, "NTFY_TOPIC", "")
+        tested.unlink(missing_ok=True)
+        off.parent.mkdir(exist_ok=True)
+        off.touch()
+        return True
+    off.unlink(missing_ok=True)
     shared = os.environ.get("NTFY_TOPIC", "")  # a topic the owner already subscribes to
     slug = re.sub(r"[^a-z0-9]+", "-", root.name.lower()).strip("-") or "harness"
     topic = args.topic or known or shared or f"{slug}-{secrets.token_hex(6)}"
@@ -494,6 +506,9 @@ def setup(root: Path, args) -> int:
     commit_setup(root, identity)
 
     arrived = phone(root, args)
+    topic = env_get(root, "NTFY_TOPIC")
+    pings = (f"ntfy topic {topic} (./agent ping sends a test)" if topic else
+             "on this computer only (./agent init turns on phone pings)")
     if interactive(args) and not logged_in(root):
         if ask("This harness keeps its own Claude login, in .claude-account/. Log in now? (y/n)", "y", args) == "y":
             subprocess.run(["claude", "auth", "login"],
@@ -502,7 +517,7 @@ def setup(root: Path, args) -> int:
           f"  Goals   {len(before) + len(added)}, in GOAL.md (./agent init adds one)\n"
           f"  Repos   {', '.join(repos_here(root)) or 'none yet'}\n"
           f"  Pushes  {'yes, each finished job' if autonomy == 'push' else 'no, commits stay on this computer'}\n"
-          f"  Pings   ntfy topic {env_get(root, 'NTFY_TOPIC')} (./agent ping sends a test)\n")
+          f"  Pings   {pings}\n")
     if arrived and not args.no_start and interactive(args) and ask(
             "Start working now? It plans first, then works item by item, in the background. (y/n)", "y", args) == "y":
         subprocess.run([sys.executable, str(root / "harness" / "work.py"), "--start"], cwd=root)
@@ -524,6 +539,7 @@ def main() -> int:
         ap.add_argument(flag)
     ap.add_argument("--yes", action="store_true", help="accept the default for every question not given")
     ap.add_argument("--no-start", action="store_true")
+    ap.add_argument("--no-phone", action="store_true", help="no phone pings: they stay on this computer")
     args = ap.parse_args()
     if args.clone:
         return clone_missing(ROOT)
@@ -575,7 +591,7 @@ def main() -> int:
         folder = caller_path(args.target)
     answers = [x for k in ("goal", "done", "repos", "autonomy", "topic", "identity")
                if getattr(args, k) is not None for x in (f"--{k}", getattr(args, k))]
-    flags = [f for f, on in (("--yes", args.yes), ("--no-start", args.no_start)) if on]
+    flags = [f for f, on in (("--yes", args.yes), ("--no-start", args.no_start), ("--no-phone", args.no_phone)) if on]
     return new(folder, [args.adopt] * bool(args.adopt) + answers + flags)
 
 

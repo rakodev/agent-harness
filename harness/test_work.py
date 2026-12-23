@@ -667,6 +667,87 @@ class Harness(unittest.TestCase):
         self.assertEqual(sorted(x.name for x in busy.iterdir()), ["README.md", "harness"])
         self.assertEqual(sorted(x.name for x in repo.iterdir()), [".git", "README.md"])
 
+    def test_phone_pings_are_optional(self):
+        dest = self.tmp / "quiet"
+        r = self.init(INIT, dest, "--yes", "--no-phone", "--no-start", "--goal", "Ship it.", "--repos", "")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("NTFY_TOPIC=\n", (dest / ".env").read_text())
+        self.assertTrue((dest / ".work/phone-off").exists())
+        self.assertIn("on this computer only", r.stdout)
+        self.assertNotIn("is set up", self.pushes())  # no test ping to a phone nobody set up
+        # given a topic later, the phone is on again
+        r = self.init(dest / "harness/init.py", "--yes", "--no-start", "--topic", "later-topic")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("NTFY_TOPIC=later-topic\n", (dest / ".env").read_text())
+        self.assertFalse((dest / ".work/phone-off").exists())
+        self.assertIn("is set up", self.pushes())
+
+
+class NotifyHook(unittest.TestCase):
+    """harness/notify.py as a Claude Code hook: each push says which session needs the owner, and for what."""
+
+    def setUp(self):
+        sys.path.insert(0, str(HARNESS))
+        import notify
+        self.notify, self.sent = notify, []
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        (self.tmp / "sessions").mkdir()
+        (self.tmp / "sessions/123.json").write_text(json.dumps(
+            {"sessionId": "s-1", "name": "Fix the login page", "bridgeSessionId": "session_abc"}))
+        self.transcript = self.tmp / "t.jsonl"
+        self.transcript.write_text("\n".join(json.dumps(e) for e in [
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "Earlier words."}]}},
+            {"type": "user", "message": {"content": "ok"}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "**Done**: the login\npage works."},
+                                                          {"type": "tool_use", "name": "Bash"}]}},
+        ]) + "\n")
+        env = {"CLAUDE_CONFIG_DIR": str(self.tmp), "HARNESS_NOTIFY_FILE": ""}
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+                                 for k, v in old.items()])
+        self.real_push = real = notify.push
+        notify.push = lambda message, priority="default", title="", click="", tags=(): self.sent.append(
+            (message, priority, title, click, tags))
+        self.addCleanup(setattr, notify, "push", real)
+
+    def test_each_kind_of_wait_says_what_it_needs(self):
+        n, harness = self.notify, HARNESS.parent.name
+        n.hook("notify", {"session_id": "s-1", "notification_type": "idle_prompt",
+                          "transcript_path": str(self.transcript), "message": "Claude is waiting for your input"})
+        n.hook("notify", {"session_id": "s-1", "notification_type": "permission_prompt",
+                          "message": "Claude needs your permission to use Bash"})
+        n.hook("question", {"session_id": "s-1", "tool_input": {"questions": [{"question": "Ship **it** now?"}]}})
+        n.hook("question", {"session_id": "unknown", "tool_input": {}})
+        title, click = f"{harness} · Fix the login page", "https://claude.ai/code/session_abc"
+        self.assertEqual(self.sent, [
+            ("Done: the login page works.", "default", title, click, ("hourglass",)),
+            ("Claude needs your permission to use Bash", "high", title, click, ("lock",)),
+            ("Ship it now?", "high", title, click, ("question",)),
+            ("Claude has a question for you", "high", harness, "", ("question",)),
+        ])
+
+    def test_published_as_json_to_the_topics_server(self):
+        n, requests = self.notify, []
+        n.push = self.real_push  # setUp's cleanup puts the capture back
+
+        class Reply:
+            def close(self):
+                pass
+        for name, value in (("urlopen", lambda req, timeout=0: requests.append(req) or Reply()),):
+            self.addCleanup(setattr, n.urllib.request, name, getattr(n.urllib.request, name))
+            setattr(n.urllib.request, name, value)
+        self.addCleanup(setattr, n, "env_value", n.env_value)  # not this checkout's own .env
+        n.env_value = {"NTFY_TOPIC": "https://push.example.com/my-topic", "NTFY_TOKEN": "tk"}.get
+        os.environ.pop("HARNESS_NOTIFY_FILE", None)
+        self.assertTrue(n.push("Çalışıyor", "high", "Örnek · Başlık", "https://x", ("lock",)))
+        req = requests[0]
+        self.assertEqual(req.full_url, "https://push.example.com")
+        self.assertEqual(req.get_header("Authorization"), "Bearer tk")
+        self.assertEqual(json.loads(req.data), {"topic": "my-topic", "title": "Örnek · Başlık",
+                                                "message": "Çalışıyor", "priority": 4, "click": "https://x",
+                                                "tags": ["lock"]})
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

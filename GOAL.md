@@ -25,7 +25,7 @@ Done when:
 
 # Always ask me first
 
-The agent pings your phone and waits on these, and decides everything else on its own (logged in
+The agent pings you and waits on these, and decides everything else on its own (logged in
 `docs/DECISIONS.md`). Delete a line to hand that decision over; add a line to take one back.
 
 - Spending money: a paid plan, a purchase, anything billed.
