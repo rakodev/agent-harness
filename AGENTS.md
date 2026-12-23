@@ -49,7 +49,8 @@ Each is its own git repo in a top-level folder, ignored by this harness repo, so
 - **Simplest thing that works.** Reuse before adding. No speculative settings, layers, abstractions or
   dependencies; a new dependency or service is a decision to log, and one that costs money is the owner's.
 - **Bugs on sight.** A bug you can diagnose and fix in a small change, fix now. Otherwise file it as an item.
-- **Commits.** The loop commits each finished job itself. Interactively, commit only when the owner asks. Never
+- **Commits.** The loop commits each finished job itself. Interactively, commit a finished, checked job
+  yourself, only the files you changed, unless the loop is running (it halts when a HEAD moves). Never
   push beyond GOAL.md's `autonomy`, never force-push or rewrite history, and never add AI attribution to a commit.
 
 ## Tracking

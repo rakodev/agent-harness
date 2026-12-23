@@ -9,7 +9,7 @@ Go ahead and do it. Extra instruction or scope, may be empty: $ARGUMENTS
 adjacent. If neither names one job, ask me which. Claim it first if nobody did.
 
 **Do the whole item**, the way `harness/JOB.md` describes for the loop, with two differences: I am here, so a
-decision GOAL.md reserves for me is one question (then carry on), and you leave the commit to me.
+decision GOAL.md reserves for me is one question (then carry on), and you commit it yourself once it is closed out.
 
 1. Read the item and any plan it links, then the code: an item goes stale. One that needs a design gets one first,
    in `docs/plans/`, then is built in the same run.
@@ -19,5 +19,7 @@ decision GOAL.md reserves for me is one question (then carry on), and you leave 
    `harness/EVALUATE.md`, and fix what it finds.
 4. Close out in one edit: remove the item from `docs/BACKLOG.md` and add `### <date> - <title>` with Summary and
    Verification at the top of `docs/ARCHIVE.md`'s Done list. Log the choices you made in `docs/DECISIONS.md`.
+5. Commit, one commit per repo you touched, only the files you changed, never pushing. If `./agent status` says the
+   loop is running, leave it uncommitted and say so: the loop halts when a HEAD moves under it.
 
 Report once, at the end: what changed, how it was verified, decisions taken, bugs fixed or filed.
